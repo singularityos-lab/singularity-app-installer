@@ -1,0 +1,191 @@
+package appfiles
+
+import linux
+import std.bytes
+import std.text
+import texts
+import sinty.collections as col
+
+/// What an AppImage says of the application it holds.
+struct AppImage {
+    Name String
+    Comment String
+    Version String
+    /// The name Debian gives to the machine the application runs on.
+    Architecture String
+    /// Where newer versions come from, as the file writes it, or "".
+    Updates String
+    /// Whether the file carries a signature. It says nothing of who signed.
+    Signed bool
+    /// The menu entry inside the image.
+    Entry String
+    /// The path of the icon inside the image, or "".
+    Icon String
+    Image Squash
+}
+
+struct section {
+    offset u64
+    size u64
+}
+
+fn machineName(code u64) String {
+    if code == 62 { return "amd64" }
+    if code == 183 { return "arm64" }
+    if code == 3 { return "i386" }
+    if code == 40 { return "armhf" }
+    if code == 243 { return "riscv64" }
+    ""
+}
+
+struct program {
+    path String
+    machine String
+    tables u64
+    entry u64
+    count u64
+    names u64
+
+    fn header(self, index u64) Result<own bytes.Bytes, Error> { read(self.path, self.tables + index * self.entry, self.entry) }
+
+    fn end(self) u64 { self.tables + self.entry * self.count }
+
+    /// Finds a section by its name.
+    fn find(self, name String) Result<section, Error> {
+        const list = self.header(self.names) else problem { return .Err(problem) }
+        const wordsAt = little(list, 24, 8) else problem { return .Err(problem) }
+        const wordsSize = little(list, 32, 8) else problem { return .Err(problem) }
+        if wordsSize > 65536 { return .Err(.Damaged) }
+        const words = read(self.path, wordsAt, wordsSize) else problem { return .Err(problem) }
+        var index u64 = 0
+        while index < self.count {
+            const one = self.header(index) else problem { return .Err(problem) }
+            index += 1
+            const at = little(one, 0, 4) else problem { return .Err(problem) }
+            if !named(words, at, name) { continue }
+            const offset = little(one, 24, 8) else problem { return .Err(problem) }
+            const size = little(one, 32, 8) else problem { return .Err(problem) }
+            return .Ok(section { offset = offset size = size })
+        }
+        .Err(.Missing)
+    }
+}
+
+fn named(words bytes.Bytes, at u64, name String) bool {
+    const size = sizeOfText(name)
+    const part = words.Slice(at, at + size + 1) else { return false }
+    const letters = part.Slice(0, size) else { return false }
+    const written = letters.Text() else { return false }
+    const last = part.At(size) else { return false }
+    written == name && last == 0
+}
+
+fn openProgram(path String) Result<program, Error> {
+    const head = linux.ReadRange(path, 0, 64) else { return .Err(.Unreadable) }
+    if sizeOfBytes(head) < 64 { return .Err(.WrongKind) }
+    const magic = little(head, 0, 4) else problem { return .Err(problem) }
+    const kind = little(head, 8, 3) else problem { return .Err(problem) }
+    if magic != 1179403647 { return .Err(.WrongKind) }
+    // "AI" and the number of the format.
+    if kind == 84289 { return .Err(.Unsupported) }
+    if kind != 149825 { return .Err(.WrongKind) }
+    const width = little(head, 4, 1) else problem { return .Err(problem) }
+    if width != 2 { return .Err(.Unsupported) }
+    const machine = little(head, 18, 2) else problem { return .Err(problem) }
+    const tables = little(head, 40, 8) else problem { return .Err(problem) }
+    const entry = little(head, 58, 2) else problem { return .Err(problem) }
+    const count = little(head, 60, 2) else problem { return .Err(problem) }
+    const names = little(head, 62, 2) else problem { return .Err(problem) }
+    if entry != 64 || count == 0 || names >= count { return .Err(.Damaged) }
+    .Ok(program {
+        path = text.Copy(path)
+        machine = machineName(machine)
+        tables = tables
+        entry = entry
+        count = count
+        names = names
+    })
+}
+
+/// The text of a section, up to its first zero byte.
+fn sectionText(file program, name String) String {
+    const found = file.find(name) else { return "" }
+    if found.size > 65536 { return "" }
+    const data = read(file.path, found.offset, found.size) else { return "" }
+    var size u64 = 0
+    while size < found.size {
+        const next = data.At(size) else { break }
+        if next == 0 { break }
+        size += 1
+    }
+    const words = data.Slice(0, size) else { return "" }
+    const written = words.Text() else { return "" }
+    texts.TrimSpace(written)
+}
+
+fn desktopFile(names col.Vec<Entry>) String {
+    var index = 0
+    while index < names.Len() {
+        const entry = col.At(names, index)
+        if !entry.Folder && text.EndsWith(entry.Name, ".desktop") { return text.Copy(entry.Name) }
+        index += 1
+    }
+    ""
+}
+
+/// A key of the main group of a menu entry.
+fn entryKey(content String, key String) String {
+    const lines = texts.Split(content, 10)
+    var inside = false
+    var index = 0
+    while index < lines.Len() {
+        const line = texts.TrimSpace(lines.At(index))
+        index += 1
+        if text.StartsWith(line, "[") {
+            inside = line == "[Desktop Entry]"
+            continue
+        }
+        if !inside { continue }
+        const halves = texts.Cut(line, "=")
+        if texts.TrimSpace(halves.Before) == key { return texts.TrimSpace(halves.After) }
+    }
+    ""
+}
+
+fn iconFile(image Squash, names col.Vec<Entry>, icon String) String {
+    const kinds = texts.Fields(".svg .png")
+    var index = 0
+    while icon != "" && index < kinds.Len() {
+        const name = icon + kinds.At(index)
+        index += 1
+        const reference = referenceOf(names, name) else { continue }
+        discard reference
+        return name
+    }
+    const reference = referenceOf(names, ".DirIcon") else { return "" }
+    discard reference
+    ".DirIcon"
+}
+
+/// Reads what an AppImage says of its application, without running any of it.
+fn ReadAppImage(path String) Result<AppImage, Error> {
+    const file = openProgram(path) else problem { return .Err(problem) }
+    const image = openSquash(path, file.end()) else problem { return .Err(problem) }
+    const names = image.List("") else problem { return .Err(problem) }
+    const place = desktopFile(names)
+    if place == "" { return .Err(.Damaged) }
+    const data = image.Read(place) else problem { return .Err(problem) }
+    const entry = data.Text() else { return .Err(.Damaged) }
+    const icon = iconFile(image, names, entryKey(entry, "Icon"))
+    .Ok(AppImage {
+        Name = entryKey(entry, "Name")
+        Comment = entryKey(entry, "Comment")
+        Version = entryKey(entry, "X-AppImage-Version")
+        Architecture = text.Copy(file.machine)
+        Updates = sectionText(file, ".upd_info")
+        Signed = sectionText(file, ".sha256_sig") != ""
+        Entry = entry
+        Icon = icon
+        Image = image
+    })
+}

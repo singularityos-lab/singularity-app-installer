@@ -1,0 +1,408 @@
+package appfiles
+
+import compress
+import flate
+import linux
+import std.bytes
+import sinty.collections as col
+import std.text
+import texts
+
+/// A SquashFS image inside a file, read without mounting it.
+struct Squash {
+    path String
+    start u64
+    blockSize u64
+    compressor u64
+    root u64
+    inodes u64
+    folders u64
+    fragments u64
+
+    fn unpack(self, data bytes.Bytes, limit u64) Result<own bytes.Bytes, Error> {
+        if self.compressor == 1 {
+            const plain = flate.Decompress(.Zlib, data, limit) else { return .Err(.Damaged) }
+            return .Ok(plain)
+        }
+        if self.compressor == 4 {
+            const plain = compress.Decompress(.Xz, data, limit) else { return .Err(.Damaged) }
+            return .Ok(plain)
+        }
+        if self.compressor == 6 {
+            const plain = compress.Decompress(.Zstd, data, limit) else { return .Err(.Damaged) }
+            return .Ok(plain)
+        }
+        .Err(.Unsupported)
+    }
+
+    /// Reads the metadata block at `block` bytes into the image and moves `block` to the one after.
+    fn metadata(self, &block u64) Result<own bytes.Bytes, Error> {
+        const head = read(self.path, self.start + block, 2) else problem { return .Err(problem) }
+        const word = little(head, 0, 2) else problem { return .Err(problem) }
+        const size = word % 32768
+        if size == 0 || size > metadataSize() { return .Err(.Damaged) }
+        const raw = read(self.path, self.start + block + 2, size) else problem { return .Err(problem) }
+        block = block + 2 + size
+        if word >= 32768 { return .Ok(raw) }
+        self.unpack(raw, metadataSize())
+    }
+
+    fn cursorAt(self, block u64, offset u64) Result<own cursor, Error> {
+        var next = block
+        const data = self.metadata(&next) else problem { return .Err(problem) }
+        if offset > sizeOfBytes(data) { return .Err(.Damaged) }
+        .Ok(own cursor { block = next data = data at = offset })
+    }
+
+    /// Takes the next bytes, going on into the block that follows.
+    fn take(self, &place cursor, count u64) Result<own bytes.Bytes, Error> {
+        const made = bytes.NewBuilder(count) else { return .Err(.Damaged) }
+        var out = made
+        var left = count
+        while left > 0 {
+            const size = sizeOfBytes(place.data)
+            if place.at >= size {
+                var next = place.block
+                const data = self.metadata(&next) else problem { return .Err(problem) }
+                place.data = data
+                place.block = next
+                place.at = 0
+                continue
+            }
+            var step = size - place.at
+            if step > left { step = left }
+            const part = place.data.Slice(place.at, place.at + step) else { return .Err(.Damaged) }
+            out.Write(part) else { return .Err(.Damaged) }
+            place.at += step
+            left -= step
+        }
+        const whole = out.Finish() else { return .Err(.Damaged) }
+        .Ok(whole)
+    }
+
+    fn inode(self, reference u64) Result<own node, Error> {
+        const opened = self.cursorAt(self.inodes + reference / 65536, reference % 65536) else problem { return .Err(problem) }
+        var place = opened
+        const common = self.take(&place, 16) else problem { return .Err(problem) }
+        const kind = little(common, 0, 2) else problem { return .Err(problem) }
+        if kind == 1 { return self.smallFolder(&place) }
+        if kind == 8 { return self.largeFolder(&place) }
+        if kind == 2 { return self.smallFile(&place) }
+        if kind == 9 { return self.largeFile(&place) }
+        if kind == 3 || kind == 10 { return self.link(&place) }
+        .Err(.Unsupported)
+    }
+
+    fn smallFolder(self, &place cursor) Result<own node, Error> {
+        const data = self.take(&place, 16) else problem { return .Err(problem) }
+        const first = little(data, 0, 4) else problem { return .Err(problem) }
+        const size = little(data, 8, 2) else problem { return .Err(problem) }
+        const offset = little(data, 10, 2) else problem { return .Err(problem) }
+        .Ok(newNode(1, size, first, offset, noFragment()))
+    }
+
+    fn largeFolder(self, &place cursor) Result<own node, Error> {
+        const data = self.take(&place, 24) else problem { return .Err(problem) }
+        const size = little(data, 4, 4) else problem { return .Err(problem) }
+        const first = little(data, 8, 4) else problem { return .Err(problem) }
+        const offset = little(data, 18, 2) else problem { return .Err(problem) }
+        .Ok(newNode(1, size, first, offset, noFragment()))
+    }
+
+    fn smallFile(self, &place cursor) Result<own node, Error> {
+        const data = self.take(&place, 16) else problem { return .Err(problem) }
+        const first = little(data, 0, 4) else problem { return .Err(problem) }
+        const fragment = little(data, 4, 4) else problem { return .Err(problem) }
+        const offset = little(data, 8, 4) else problem { return .Err(problem) }
+        const size = little(data, 12, 4) else problem { return .Err(problem) }
+        self.withBlocks(&place, newNode(2, size, first, offset, fragment))
+    }
+
+    fn largeFile(self, &place cursor) Result<own node, Error> {
+        const data = self.take(&place, 40) else problem { return .Err(problem) }
+        const first = little(data, 0, 8) else problem { return .Err(problem) }
+        const size = little(data, 8, 8) else problem { return .Err(problem) }
+        const fragment = little(data, 28, 4) else problem { return .Err(problem) }
+        const offset = little(data, 32, 4) else problem { return .Err(problem) }
+        self.withBlocks(&place, newNode(2, size, first, offset, fragment))
+    }
+
+    fn withBlocks(self, &place cursor, $file own node) Result<own node, Error> {
+        if file.size > fileLimit() { return .Err(.TooLarge) }
+        var found = file
+        var count = found.size / self.blockSize
+        if found.fragment == noFragment() && found.size % self.blockSize != 0 { count += 1 }
+        const list = self.take(&place, count * 4) else problem { return .Err(problem) }
+        found.blocks = list
+        found.count = count
+        .Ok(found)
+    }
+
+    fn link(self, &place cursor) Result<own node, Error> {
+        const data = self.take(&place, 8) else problem { return .Err(problem) }
+        const size = little(data, 4, 4) else problem { return .Err(problem) }
+        if size > 4096 { return .Err(.Damaged) }
+        const name = self.take(&place, size) else problem { return .Err(problem) }
+        const target = name.Text() else { return .Err(.Damaged) }
+        var found = newNode(3, size, 0, 0, noFragment())
+        found.target = target
+        .Ok(found)
+    }
+
+    fn listing(self, folder node) Result<col.Vec<Entry>, Error> {
+        var names = col.NewVec<Entry>()
+        if folder.kind != 1 { return .Err(.Damaged) }
+        if folder.size <= 3 { return .Ok(names) }
+        const opened = self.cursorAt(self.folders + folder.first, folder.offset) else problem { return .Err(problem) }
+        var place = opened
+        var left = folder.size - 3
+        while left > 12 {
+            const head = self.take(&place, 12) else problem { return .Err(problem) }
+            const more = little(head, 0, 4) else problem { return .Err(problem) }
+            const block = little(head, 4, 4) else problem { return .Err(problem) }
+            if more >= 256 { return .Err(.Damaged) }
+            left -= 12
+            var index u64 = 0
+            while index <= more {
+                const item = self.take(&place, 8) else problem { return .Err(problem) }
+                const offset = little(item, 0, 2) else problem { return .Err(problem) }
+                const kind = little(item, 4, 2) else problem { return .Err(problem) }
+                const size = little(item, 6, 2) else problem { return .Err(problem) }
+                const written = self.take(&place, size + 1) else problem { return .Err(problem) }
+                const name = written.Text() else { return .Err(.Damaged) }
+                names.Push(Entry { Name = name Folder = kind == 1 inode = block * 65536 + offset })
+                if left < size + 9 { return .Err(.Damaged) }
+                left -= size + 9
+                index += 1
+            }
+        }
+        .Ok(names)
+    }
+
+    fn block(self, position u64, word u64, limit u64) Result<own bytes.Bytes, Error> {
+        const size = word % 16777216
+        if size > self.blockSize { return .Err(.Damaged) }
+        const raw = read(self.path, self.start + position, size) else problem { return .Err(problem) }
+        if word >= 16777216 { return .Ok(raw) }
+        self.unpack(raw, limit)
+    }
+
+    fn content(self, file node) Result<own bytes.Bytes, Error> {
+        if file.kind != 2 { return .Err(.Damaged) }
+        const made = bytes.NewBuilder(file.size) else { return .Err(.Damaged) }
+        var out = made
+        var position = file.first
+        var left = file.size
+        var index u64 = 0
+        while index < file.count {
+            const word = little(file.blocks, index * 4, 4) else problem { return .Err(problem) }
+            index += 1
+            var step = self.blockSize
+            if step > left { step = left }
+            if word == 0 {
+                out.Write(emptyBytes(step)) else { return .Err(.Damaged) }
+                left -= step
+                continue
+            }
+            const plain = self.block(position, word, self.blockSize) else problem { return .Err(problem) }
+            if sizeOfBytes(plain) != step { return .Err(.Damaged) }
+            out.Write(plain) else { return .Err(.Damaged) }
+            position += word % 16777216
+            left -= step
+        }
+        if left > 0 {
+            const plain = self.fragment(file.fragment) else problem { return .Err(problem) }
+            const part = plain.Slice(file.offset, file.offset + left) else { return .Err(.Damaged) }
+            out.Write(part) else { return .Err(.Damaged) }
+        }
+        const whole = out.Finish() else { return .Err(.Damaged) }
+        .Ok(whole)
+    }
+
+    fn fragment(self, index u64) Result<own bytes.Bytes, Error> {
+        if index == noFragment() { return .Err(.Damaged) }
+        const pointer = read(self.path, self.start + self.fragments + index / 512 * 8, 8) else problem { return .Err(problem) }
+        const block = little(pointer, 0, 8) else problem { return .Err(problem) }
+        const opened = self.cursorAt(block, index % 512 * 16) else problem { return .Err(problem) }
+        var place = opened
+        const item = self.take(&place, 16) else problem { return .Err(problem) }
+        const position = little(item, 0, 8) else problem { return .Err(problem) }
+        const word = little(item, 8, 4) else problem { return .Err(problem) }
+        self.block(position, word, self.blockSize)
+    }
+
+    fn walk(self, path String, depth u64) Result<own node, Error> {
+        if depth > 8 { return .Err(.Damaged) }
+        const top = self.inode(self.root) else problem { return .Err(problem) }
+        var here = top
+        const parts = texts.Split(path, 47)
+        var folder = ""
+        var index = 0
+        while index < parts.Len() {
+            const part = parts.At(index)
+            index += 1
+            if part == "" || part == "." { continue }
+            const names = self.listing(here) else problem { return .Err(problem) }
+            const reference = referenceOf(names, part) else { return .Err(.Missing) }
+            const next = self.inode(reference) else problem { return .Err(problem) }
+            if next.kind == 3 {
+                var target = joinPath(folder, next.target)
+                while index < parts.Len() {
+                    target = target + "/" + parts.At(index)
+                    index += 1
+                }
+                return self.walk(target, depth + 1)
+            }
+            here = next
+            folder = if folder == "" { text.Copy(part) } else { folder + "/" + part }
+        }
+        .Ok(here)
+    }
+
+    /// The names in a folder; "" is the top of the image.
+    fn List(self, path String) Result<col.Vec<Entry>, Error> {
+        const folder = self.walk(path, 0) else problem { return .Err(problem) }
+        self.listing(folder)
+    }
+
+    /// The content of a file, through any links inside the image.
+    fn Read(self, path String) Result<own bytes.Bytes, Error> {
+        const file = self.walk(path, 0) else problem { return .Err(problem) }
+        self.content(file)
+    }
+}
+
+/// One name in a folder of the image.
+struct Entry implements col.Cloner<Entry> {
+    Name String
+    Folder bool
+    inode u64
+
+    fn Clone(self) Entry { Entry { Name = text.Copy(self.Name) Folder = self.Folder inode = self.inode } }
+}
+
+struct node {
+    kind u64
+    size u64
+    /// Where the listing or the first block starts.
+    first u64
+    offset u64
+    fragment u64
+    target String
+    /// The sizes of the blocks as the image writes them, four bytes each.
+    blocks own bytes.Bytes
+    count u64
+}
+
+struct cursor {
+    block u64
+    data own bytes.Bytes
+    at u64
+}
+
+fn metadataSize() u64 { 8192 }
+
+fn noFragment() u64 { 4294967295 }
+
+fn little(data bytes.Bytes, at u64, count u64) Result<u64, Error> {
+    var value u64 = 0
+    var index = count
+    while index > 0 {
+        index -= 1
+        const next = data.At(at + index) else { return .Err(.Damaged) }
+        value = value * 256 + u64.From(next)
+    }
+    .Ok(value)
+}
+
+/// Opens the image that starts `start` bytes into the file.
+fn openSquash(path String, start u64) Result<Squash, Error> {
+    const head = read(path, start, 96) else problem { return .Err(problem) }
+    const magic = little(head, 0, 4) else problem { return .Err(problem) }
+    if magic != 1936814952 { return .Err(.WrongKind) }
+    const blockSize = little(head, 12, 4) else problem { return .Err(problem) }
+    const major = little(head, 28, 2) else problem { return .Err(problem) }
+    if major != 4 || blockSize < 4096 || blockSize > 1048576 { return .Err(.Damaged) }
+    const compressor = little(head, 20, 2) else problem { return .Err(problem) }
+    if compressor != 1 && compressor != 4 && compressor != 6 { return .Err(.Unsupported) }
+    const root = little(head, 32, 8) else problem { return .Err(problem) }
+    const inodes = little(head, 64, 8) else problem { return .Err(problem) }
+    const folders = little(head, 72, 8) else problem { return .Err(problem) }
+    const fragments = little(head, 80, 8) else problem { return .Err(problem) }
+    .Ok(Squash {
+        path = text.Copy(path)
+        start = start
+        blockSize = blockSize
+        compressor = compressor
+        root = root
+        inodes = inodes
+        folders = folders
+        fragments = fragments
+    })
+}
+
+/// Icons and menu entries are small: a larger file is not read.
+fn fileLimit() u64 { 33554432 }
+
+fn newNode(kind u64, size u64, first u64, offset u64, fragment u64) own node {
+    own node {
+        kind = kind
+        size = size
+        first = first
+        offset = offset
+        fragment = fragment
+        target = ""
+        blocks = bytes.FromText("")
+        count = 0
+    }
+}
+
+fn emptyBytes(size u64) own bytes.Bytes {
+    var made = ""
+    const zero = texts.FromCode(0)
+    var index u64 = 0
+    while index < size {
+        made = made + zero
+        index += 1
+    }
+    bytes.FromText(made)
+}
+
+fn referenceOf(names col.Vec<Entry>, name String) Option<u64> {
+    var index = 0
+    while index < names.Len() {
+        const entry = col.At(names, index)
+        if entry.Name == name { return .Some(entry.inode) }
+        index += 1
+    }
+    .None
+}
+
+/// Joins a link target to the folder that holds the link, without leaving the image.
+fn joinPath(folder String, target String) String {
+    const whole = if text.StartsWith(target, "/") { text.Copy(target) } else { folder + "/" + target }
+    const parts = texts.Split(whole, 47)
+    var kept = texts.NewList()
+    var index = 0
+    while index < parts.Len() {
+        const part = parts.At(index)
+        index += 1
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            if kept.Len() > 0 { kept = withoutLast(kept) }
+            continue
+        }
+        kept.Append(text.Copy(part))
+    }
+    texts.Join(kept, "/")
+}
+
+fn withoutLast(list texts.List) texts.List {
+    var kept = texts.NewList()
+    var index = 0
+    while index + 1 < list.Len() {
+        kept.Append(text.Copy(list.At(index)))
+        index += 1
+    }
+    kept
+}

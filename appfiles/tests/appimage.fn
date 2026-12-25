@@ -1,0 +1,74 @@
+package appfiles
+
+import sinty.collections as col
+import std.format
+import std.text
+import texts
+
+fn opened(name String) AppImage {
+    const found = ReadAppImage("testdata/" + name + ".AppImage") else { panic("cannot read " + name) }
+    found
+}
+
+fn words(image Squash, path String) String {
+    const data = image.Read(path) else { return "none" }
+    const written = data.Text() else { return "not text" }
+    written
+}
+
+fn problemOf(name String) String {
+    match ReadAppImage("testdata/" + name + ".AppImage") {
+        Ok(_): "read"
+        Err(problem): {
+            match problem {
+                Unreadable: "unreadable"
+                WrongKind: "wrong kind"
+                Damaged: "damaged"
+                Unsupported: "unsupported"
+                Missing: "missing"
+                TooLarge: "too large"
+            }
+        }
+    }
+}
+
+fn numbers() String {
+    var parts = texts.NewList()
+    var value u64 = 1
+    while value <= 60000 {
+        parts.Append(format.U64(value))
+        value += 1
+    }
+    texts.Join(parts, "\n") + "\n"
+}
+
+fn expectApplication(name String) void {
+    const app = opened(name)
+    expect(app.Name == "Sample Paint")
+    expect(app.Comment == "Draws samples")
+    expect(app.Version == "4.5")
+    expect(app.Architecture == "amd64")
+    expect(app.Updates == "zsync|https://example.org/sample.zsync")
+    expect(!app.Signed)
+    expect(app.Icon == "sample.svg")
+    expect(text.StartsWith(words(app.Image, app.Icon), "<svg "))
+    expect(text.StartsWith(words(app.Image, "usr/share/icons/again.svg"), "<svg "))
+    expect(words(app.Image, "numbers.txt") == numbers())
+    const names = app.Image.List("usr/share/names") else { panic("no listing") }
+    expect(names.Len() == 700)
+    expect(words(app.Image, "usr/share/names/" + col.At(names, 699).Name) != "none")
+    expect(words(app.Image, "usr/share/missing") == "none")
+}
+
+test "an application tells its name, icon and origin, whatever the compression" {
+    expectApplication("gzip")
+    expectApplication("xz")
+    expectApplication("zstd")
+}
+
+test "a file that cannot be read as an application is refused" {
+    expect(problemOf("lz4") == "unsupported")
+    expect(problemOf("first") == "unsupported")
+    expect(problemOf("short") == "damaged")
+    expect(problemOf("missing") == "unreadable")
+}

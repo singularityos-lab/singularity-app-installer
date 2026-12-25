@@ -1,0 +1,231 @@
+package appfiles
+
+import compress
+import flate
+import linux
+import std.bytes
+import std.text
+import tar
+import texts
+
+/// What the control file of a Debian package says.
+struct Deb {
+    Name String
+    Version String
+    Architecture String
+    Summary String
+    Description String
+    Maintainer String
+    Homepage String
+    Depends String
+    /// The size once installed, in KiB, or 0 when the package does not say.
+    InstalledKib u64
+    /// The names of the maintainer scripts the package carries.
+    Scripts texts.List
+}
+
+/// Tells why a file could not be read as a package.
+enum Error {
+    /// The file cannot be opened or read.
+    Unreadable
+    /// The file is of another kind.
+    WrongKind
+    /// The file is cut short or damaged.
+    Damaged
+    /// The file uses a format this library does not read.
+    Unsupported
+    /// Nothing has that name inside the file.
+    Missing
+    /// The content is larger than what is read whole.
+    TooLarge
+}
+
+struct member {
+    name String
+    offset u64
+    size u64
+}
+
+fn headerSize() u64 { 60 }
+
+/// The control archive is small: anything past this is not a package.
+fn controlLimit() u64 { 16777216 }
+
+fn sizeOfBytes(data bytes.Bytes) u64 {
+    const size = data.Len() else { return 0 }
+    size
+}
+
+fn sizeOfText(value String) u64 { sizeOfBytes(bytes.FromText(value)) }
+
+fn withoutStart(value String, start String) String {
+    if !text.StartsWith(value, start) { return text.Copy(value) }
+    texts.Slice(value, sizeOfText(start), sizeOfText(value))
+}
+
+fn withoutEnd(value String, end String) String {
+    if !text.EndsWith(value, end) { return text.Copy(value) }
+    texts.Slice(value, 0, sizeOfText(value) - sizeOfText(end))
+}
+
+fn number(value String) Option<u64> {
+    const trimmed = texts.TrimSpace(value)
+    const data = bytes.FromText(trimmed)
+    const size = sizeOfBytes(data)
+    if size == 0 || size > 18 { return .None }
+    var total u64 = 0
+    var at u64 = 0
+    while at < size {
+        const digit = data.At(at) else { return .None }
+        if digit < 48 || digit > 57 { return .None }
+        total = total * 10 + u64.From(digit) - 48
+        at += 1
+    }
+    .Some(total)
+}
+
+fn read(path String, offset u64, size u64) Result<own bytes.Bytes, Error> {
+    const data = linux.ReadRange(path, offset, size) else { return .Err(.Unreadable) }
+    if sizeOfBytes(data) != size { return .Err(.Damaged) }
+    .Ok(data)
+}
+
+fn slice(data bytes.Bytes, from u64, to u64) Result<String, Error> {
+    const part = data.Slice(from, to) else { return .Err(.Damaged) }
+    const words = part.Text() else { return .Err(.Damaged) }
+    .Ok(words)
+}
+
+/// Finds the control archive among the members of the ar file.
+fn controlMember(path String) Result<member, Error> {
+    const magic = linux.ReadRange(path, 0, 8) else { return .Err(.Unreadable) }
+    const mark = magic.Text() else { return .Err(.WrongKind) }
+    if mark != "!<arch>\n" { return .Err(.WrongKind) }
+    var offset u64 = 8
+    var seen = 0
+    while seen < 8 {
+        const header = read(path, offset, headerSize()) else problem { return .Err(problem) }
+        const title = slice(header, 0, 16) else problem { return .Err(problem) }
+        const length = slice(header, 48, 58) else problem { return .Err(problem) }
+        const size = number(length) else { return .Err(.Damaged) }
+        var name = texts.TrimSpace(title)
+        if text.EndsWith(name, "/") { name = withoutEnd(name, "/") }
+        if seen == 0 && name != "debian-binary" { return .Err(.WrongKind) }
+        if text.StartsWith(name, "control.tar") {
+            return .Ok(member { name = name offset = offset + headerSize() size = size })
+        }
+        offset = offset + headerSize() + size + size % 2
+        seen += 1
+    }
+    .Err(.Damaged)
+}
+
+fn unpacked(name String, $data own bytes.Bytes) Result<own bytes.Bytes, Error> {
+    if name == "control.tar" { return .Ok(data) }
+    if name == "control.tar.gz" {
+        const plain = flate.Decompress(.Gzip, data, controlLimit()) else { return .Err(.Damaged) }
+        return .Ok(plain)
+    }
+    const format = compress.FormatOf(name) else { return .Err(.Damaged) }
+    const plain = compress.Decompress(format, data, controlLimit()) else { return .Err(.Damaged) }
+    .Ok(plain)
+}
+
+struct held implements tar.Source {
+    data own bytes.Bytes
+    at u64
+
+    fn Read(&self, count u64) Result<own bytes.Bytes, String> {
+        const size = sizeOfBytes(self.data)
+        var end = self.at + count
+        if end > size { end = size }
+        const part = self.data.Slice(self.at, end) else { return .Err("out of range") }
+        self.at = end
+        .Ok(part)
+    }
+}
+
+fn isScript(name String) bool {
+    name == "preinst" || name == "postinst" || name == "prerm" || name == "postrm" || name == "config"
+}
+
+/// Reads what a Debian package says of itself, without running any of it.
+fn ReadDeb(path String) Result<Deb, Error> {
+    const found = controlMember(path) else problem { return .Err(problem) }
+    if found.size > controlLimit() { return .Err(.Damaged) }
+    const packed = read(path, found.offset, found.size) else problem { return .Err(problem) }
+    const plain = unpacked(found.name, $packed) else problem { return .Err(problem) }
+    var source = own held { data = plain at = 0 }
+    var reader = tar.NewReader()
+    var scripts = texts.NewList()
+    var control = ""
+    while true {
+        const step = reader.Next(&source) else { return .Err(.Damaged) }
+        const header = step else { break }
+        const name = withoutStart(header.Name, "./")
+        if isScript(name) { scripts.Append(text.Copy(name)) }
+        if name == "control" {
+            var all = ""
+            while true {
+                const part = reader.Read(&source, 65536) else { return .Err(.Damaged) }
+                if sizeOfBytes(part) == 0 { break }
+                const words = part.Text() else { return .Err(.Damaged) }
+                all = all + words
+            }
+            control = all
+        }
+    }
+    if control == "" { return .Err(.Damaged) }
+    describe(control, $scripts)
+}
+
+/// The value of a field, with its continuation lines.
+fn field(control String, name String) String {
+    const lines = texts.Split(control, 10)
+    const start = name + ":"
+    var value = ""
+    var inside = false
+    var index = 0
+    while index < lines.Len() {
+        const line = lines.At(index)
+        index += 1
+        if inside {
+            if !text.StartsWith(line, " ") && !text.StartsWith(line, "\t") { return value }
+            const rest = texts.TrimSpace(line)
+            value = value + "\n" + if rest == "." { "" } else { rest }
+            continue
+        }
+        if text.StartsWith(line, start) {
+            value = texts.TrimSpace(withoutStart(line, start))
+            inside = true
+        }
+    }
+    value
+}
+
+fn describe(control String, $scripts texts.List) Result<Deb, Error> {
+    const name = field(control, "Package")
+    const version = field(control, "Version")
+    const architecture = field(control, "Architecture")
+    if name == "" || version == "" || architecture == "" { return .Err(.Damaged) }
+    const about = field(control, "Description")
+    const lines = texts.Split(about, 10)
+    const summary = if lines.Len() > 0 { text.Copy(lines.At(0)) } else { "" }
+    var installed u64 = 0
+    match number(field(control, "Installed-Size")) {
+        Some(size): { installed = size }
+        None: {}
+    }
+    .Ok(Deb {
+        Name = name
+        Version = version
+        Architecture = architecture
+        Description = texts.TrimSpace(withoutStart(about, summary))
+        Summary = summary
+        Maintainer = field(control, "Maintainer")
+        Homepage = field(control, "Homepage")
+        Depends = field(control, "Depends")
+        InstalledKib = installed
+        Scripts = scripts
+    })
+}

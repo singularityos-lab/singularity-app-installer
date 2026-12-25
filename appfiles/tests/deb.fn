@@ -1,0 +1,49 @@
+package appfiles
+
+fn sample(name String) Deb {
+    const found = ReadDeb("testdata/" + name + ".deb") else { panic("cannot read " + name) }
+    found
+}
+
+fn failure(path String) String {
+    match ReadDeb(path) {
+        Ok(_): "read"
+        Err(problem): {
+            match problem {
+                Unreadable: "unreadable"
+                WrongKind: "wrong kind"
+                Damaged: "damaged"
+                Unsupported: "unsupported"
+                Missing: "missing"
+                TooLarge: "too large"
+            }
+        }
+    }
+}
+
+fn expectSample(name String) void {
+    const deb = sample(name)
+    expect(deb.Name == "sample")
+    expect(deb.Version == "1:2.3-4")
+    expect(deb.Architecture == "amd64")
+    expect(deb.Summary == "A sample package")
+    expect(deb.Description == "It shows how a package\n\ndescribes itself.")
+    expect(deb.Maintainer == "Sample Team <team@example.org>")
+    expect(deb.Homepage == "https://example.org")
+    expect(deb.Depends == "libc6 (>= 2.34), zlib1g")
+    expect(deb.InstalledKib == 12)
+    expect(deb.Scripts.Len() == 1 && deb.Scripts.At(0) == "postinst")
+}
+
+test "a package tells what it is, whatever its compression" {
+    expectSample("gzip")
+    expectSample("xz")
+    expectSample("zstd")
+    expectSample("none")
+}
+
+test "a file that is not a whole package is refused" {
+    expect(failure("testdata/short.deb") == "damaged")
+    expect(failure("foundation.package") == "wrong kind")
+    expect(failure("testdata/missing.deb") == "unreadable")
+}
