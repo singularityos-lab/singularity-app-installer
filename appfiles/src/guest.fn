@@ -1,0 +1,231 @@
+package appfiles
+
+import linux
+import std.bytes
+import std.fs
+import std.text
+import texts
+
+/// The Linux shell of a user, where Debian packages are installed.
+struct Guest {
+    /// The folder of the shell.
+    Storage String
+    /// The data folder of the user, where menu entries go.
+    Data String
+
+    fn root(self) String { self.Storage + "/layers/persistent/pkgroot" }
+
+    fn database(self) String { self.root() + "/var/lib/dpkg" }
+
+    /// The home folder inside the shell, as the desktop sees it.
+    fn Home(self) String { self.Storage + "/layers/persistent/home" }
+
+    /// The installed version of a package, or "" when it is not there.
+    fn VersionOf(self, name String) String {
+        const status = fs.ReadTextSync(self.database() + "/status", 67108864) else { return "" }
+        const lines = texts.Split(status, 10)
+        var here = false
+        var ready = false
+        var index = 0
+        while index < lines.Len() {
+            const line = lines.At(index)
+            index += 1
+            if line == "" {
+                here = false
+                ready = false
+                continue
+            }
+            const halves = texts.Cut(line, ": ")
+            if halves.Before == "Package" { here = halves.After == name }
+            if !here { continue }
+            if halves.Before == "Status" { ready = text.EndsWith(halves.After, " installed") }
+            if ready && halves.Before == "Version" { return texts.TrimSpace(halves.After) }
+        }
+        ""
+    }
+
+    fn filesOf(self, name String) texts.List {
+        const kept = fs.ReadTextSync(self.database() + "/info/" + name + ".list", 16777216) else {
+            const other = fs.ReadTextSync(self.database() + "/info/" + name + ":" + self.machine() + ".list", 16777216) else { return texts.NewList() }
+            return texts.Split(other, 10)
+        }
+        texts.Split(kept, 10)
+    }
+
+    fn machine(self) String {
+        const known = fs.ReadTextSync(self.database() + "/arch", 256) else { return "amd64" }
+        texts.TrimSpace(texts.Cut(known, "\n").Before)
+    }
+
+    /// Puts the programs of an installed package in the menu and returns their entries.
+    fn Adopt(self, name String) texts.List {
+        var made = texts.NewList()
+        if !IsPackageName(name) { return made }
+        const place = self.Data + "/applications"
+        const icons = self.Data + "/ush-icons"
+        if !makeFolders(place) || !makeFolders(icons) { return made }
+        const files = self.filesOf(name)
+        var index = 0
+        while index < files.Len() {
+            const file = files.At(index)
+            index += 1
+            if !text.StartsWith(file, "/usr/share/applications/") || !text.EndsWith(file, ".desktop") { continue }
+            const content = fs.ReadTextSync(self.root() + file, 1048576) else { continue }
+            if entryKey(content, "Exec") == "" || entryKey(content, "NoDisplay") == "true" { continue }
+            const id = withoutEnd(withoutStart(file, "/usr/share/applications/"), ".desktop")
+            if text.Contains(id, "/") { continue }
+            const picture = self.keepIcon(files, entryKey(content, "Icon"), icons + "/" + id)
+            const target = place + "/ush-" + id + ".desktop"
+            fs.WriteTextAtomic(target, guestEntry(content, name, picture), 1048576) else { continue }
+            made.Append($target)
+        }
+        made
+    }
+
+    /// Takes the programs of a package out of the menu.
+    fn Release(self, name String) void {
+        const place = self.Data + "/applications"
+        const opened = fs.OpenDir(place) else { return }
+        var folder = opened
+        var gone = texts.NewList()
+        while true {
+            const step = folder.Next() else { break }
+            const file = step else { break }
+            if !text.StartsWith(file, "ush-") || !text.EndsWith(file, ".desktop") { continue }
+            const content = fs.ReadTextSync(place + "/" + file, 1048576) else { continue }
+            if entryKey(content, "X-Sinty-Package") == name { gone.Append(text.Copy(file)) }
+        }
+        discard folder.Close()
+        var index = 0
+        while index < gone.Len() {
+            const file = gone.At(index)
+            index += 1
+            const id = withoutEnd(withoutStart(file, "ush-"), ".desktop")
+            discard fs.RemoveFile(place + "/" + file)
+            discard fs.RemoveFile(self.Data + "/ush-icons/" + id + ".svg")
+            discard fs.RemoveFile(self.Data + "/ush-icons/" + id + ".png")
+        }
+    }
+
+    /// Copies the best icon of a package out of the shell.
+    fn keepIcon(self, files texts.List, icon String, target String) String {
+        if icon == "" { return "" }
+        var best = ""
+        var rank u64 = 0
+        var index = 0
+        while index < files.Len() {
+            const file = files.At(index)
+            index += 1
+            const found = iconRank(file, icon)
+            if found > rank {
+                rank = found
+                best = text.Copy(file)
+            }
+        }
+        if best == "" { return "" }
+        const path = self.root() + best
+        const size = fs.Size(path) else { return "" }
+        if size > 8388608 { return "" }
+        const data = linux.ReadRange(path, 0, size) else { return "" }
+        const kind = iconKind(data)
+        if kind == "" { return "" }
+        linux.WriteWhole(target + kind, data) else { return "" }
+        target + kind
+    }
+}
+
+/// The Linux shell of the user who runs the program.
+fn UserGuest() Guest {
+    const library = UserLibrary()
+    Guest { Storage = variable("HOME") + "/.local/share/ush" Data = text.Copy(library.Data) }
+}
+
+/// Whether a text can be the name of a Debian package.
+fn IsPackageName(name String) bool {
+    const data = bytes.FromText(name)
+    const size = sizeOfBytes(data)
+    if size < 2 { return false }
+    var at u64 = 0
+    while at < size {
+        const code = codeAt(data, at)
+        const plain = isDigit(code) || (code >= 97 && code <= 122)
+        if !plain && (at == 0 || (code != 43 && code != 45 && code != 46)) { return false }
+        at += 1
+    }
+    true
+}
+
+/// How good a file is as the icon with that name: zero when it is another one.
+fn iconRank(file String, icon String) u64 {
+    if file == icon { return 1000000 }
+    if text.EndsWith(file, "/" + icon + ".svg") && !text.Contains(file, "/symbolic/") { return 100000 }
+    if !text.EndsWith(file, "/" + icon + ".png") { return 0 }
+    const parts = texts.Split(file, 47)
+    var index = 0
+    while index < parts.Len() {
+        const sides = texts.Cut(parts.At(index), "x")
+        index += 1
+        if sides.Before != "" && sides.Before == sides.After && isDigit(codeAt(bytes.FromText(sides.Before), 0)) { return numberOf(sides.Before) + 1 }
+    }
+    1
+}
+
+fn numberOf(digits String) u64 {
+    const data = bytes.FromText(digits)
+    const size = sizeOfBytes(data)
+    var value u64 = 0
+    var at u64 = 0
+    while at < size && at < 9 {
+        const code = codeAt(data, at)
+        if !isDigit(code) { return value }
+        value = value * 10 + (code - 48)
+        at += 1
+    }
+    value
+}
+
+/// The menu entry of a program of the Linux shell: the desktop opens it through the shell.
+fn guestEntry(content String, name String, icon String) String {
+    const lines = texts.Split(content, 10)
+    var made = "[Desktop Entry]\nX-Sinty-Package=" + name + "\n"
+    var inside = false
+    var index = 0
+    while index < lines.Len() {
+        const line = texts.TrimSpace(lines.At(index))
+        index += 1
+        if text.StartsWith(line, "[") {
+            inside = line == "[Desktop Entry]"
+            continue
+        }
+        if !inside || line == "" || text.StartsWith(line, "#") { continue }
+        const halves = texts.Cut(line, "=")
+        const key = texts.TrimSpace(halves.Before)
+        const value = texts.TrimSpace(halves.After)
+        const skipped = key == "TryExec" || key == "DBusActivatable" || key == "Path" || key == "Actions" || key == "MimeType"
+        if skipped || text.StartsWith(key, "X-Sinty-") { continue }
+        if key == "Exec" {
+            made = made + "Exec=ush -c " + quotedPath(withoutCodes(value)) + "\n"
+            continue
+        }
+        if key == "Icon" {
+            made = made + "Icon=" + if icon == "" { "application-x-executable\n" } else { icon + "\n" }
+            continue
+        }
+        made = made + line + "\n"
+    }
+    made
+}
+
+/// A command without the codes a menu replaces with files.
+fn withoutCodes(command String) String {
+    const words = texts.Fields(command)
+    var kept = ""
+    var index = 0
+    while index < words.Len() {
+        const word = words.At(index)
+        index += 1
+        if text.StartsWith(word, "%") && text.ByteLen(word) == 2 { continue }
+        kept = if kept == "" { text.Copy(word) } else { kept + " " + word }
+    }
+    kept
+}

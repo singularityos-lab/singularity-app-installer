@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="236" height="236" viewBox="0 0 236 236" fill="none">
+  <defs>
+    <linearGradient id="ai_tape" x1="118" y1="52" x2="118" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff1d4" />
+      <stop offset="1" stop-color="#ecca94" />
+    </linearGradient>
+  </defs>
+  <path d="M100 52H136L140 98H96Z" fill="url(#ai_tape)" />
+</svg>

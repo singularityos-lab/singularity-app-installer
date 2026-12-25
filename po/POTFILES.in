@@ -1,0 +1,3 @@
+singularity-app-installer/src/main.fn
+singularity-app-installer/src/window.fn
+singularity-app-installer/src/install.fn

@@ -1,0 +1,112 @@
+package main
+
+import appfiles
+import sinty
+import std.concurrent
+import std.fs
+import std.text
+import texts
+
+/// How an install ended. The entry is the menu file of the application, or "" when it has none.
+struct outcome {
+    problem String
+    entry String
+    cancelled bool
+}
+
+fn failedWith(problem String) outcome { outcome { problem = text.Copy(problem) entry = "" cancelled = false } }
+
+/// Installs on a worker, away from the interface.
+fn install(wanted offer, progress sinty.WorkerProgress, stop concurrent.Cancellation) outcome {
+    if wanted.linuxPackage { return installPackage(wanted, stop) }
+    installImage(wanted, progress, stop)
+}
+
+fn installImage(wanted offer, progress sinty.WorkerProgress, stop concurrent.Cancellation) outcome {
+    const app = appfiles.ReadAppImage(wanted.path) else { return failedWith(tr("The file changed after it was opened.")) }
+    const told = progress.Clone()
+    const asked = stop.Clone()
+    const done = appfiles.UserLibrary().Install(wanted.path, app, wanted.hash, fn(copied u64, total u64) bool capture($told, $asked) {
+        const now = i64.From(copied) else { return true }
+        const all = i64.From(total) else { return true }
+        told.Report(now, all)
+        !asked.IsRequested()
+    })
+    match done {
+        Ok(kept): outcome { problem = "" entry = text.Copy(kept.Entry) cancelled = false }
+        Err(problem): match problem {
+            NoSpace: failedWith(tr("There is not enough free space on the disk."))
+            Changed: failedWith(tr("The file changed after it was opened."))
+            Cancelled: outcome { problem = "" entry = "" cancelled = true }
+            NotWritten: failedWith(tr("The application could not be written to your home folder."))
+        }
+    }
+}
+
+/// Runs a command in the Linux shell and returns what went wrong, or "".
+fn runInGuest(command String) String {
+    var words = texts.NewList()
+    words.Append("ush")
+    words.Append("-c")
+    words.Append(text.Copy(command))
+    const ended = sinty.RunCommand(words, sinty.CommandFlagsCapture()) else problem { return problem }
+    if ended.Succeeded { return "" }
+    const said = lastLine(ended.ErrorOutput)
+    if said != "" { return said }
+    const written = lastLine(ended.Output)
+    if written == "" { tr("The Linux shell stopped before it was done.") } else { written }
+}
+
+fn lastLine(output String) String {
+    const lines = texts.Split(output, 10)
+    var index = lines.Len() - 1
+    while index >= 0 {
+        const line = texts.TrimSpace(lines.At(index))
+        if line != "" { return line }
+        index -= 1
+    }
+    ""
+}
+
+fn there(path String) bool {
+    const found = fs.Exists(path) else { return false }
+    found
+}
+
+fn installPackage(wanted offer, stop concurrent.Cancellation) outcome {
+    if !appfiles.IsPackageName(wanted.id) { return failedWith(tr("The package has a name that is not valid.")) }
+    const guest = appfiles.UserGuest()
+    if !there(guest.Home()) {
+        const problem = runInGuest("true")
+        if !there(guest.Home()) { return failedWith(if problem == "" { tr("The Linux shell could not be prepared.") } else { problem }) }
+    }
+    if stop.IsRequested() { return outcome { problem = "" entry = "" cancelled = true } }
+    const name = ".app-installer-" + wanted.id + ".deb"
+    const place = guest.Home() + "/" + name
+    appfiles.CopyFile(wanted.path, place, wanted.hash) else { return failedWith(tr("The file changed or could not be copied.")) }
+    const problem = runInGuest("pkg install \"$HOME/" + name + "\"")
+    discard fs.RemoveFile(place)
+    if guest.VersionOf(wanted.id) != wanted.version {
+        return failedWith(if problem == "" { tr("The Linux shell did not install the package.") } else { problem })
+    }
+    guest.Release(wanted.id)
+    const entries = guest.Adopt(wanted.id)
+    outcome { problem = "" entry = if entries.Len() == 0 { "" } else { text.Copy(entries.At(0)) } cancelled = false }
+}
+
+/// Removes the installed copy and returns what went wrong, or "".
+fn removeInstalled(wanted offer) String {
+    if !wanted.linuxPackage {
+        const library = appfiles.UserLibrary()
+        const app = appfiles.ReadAppImage(wanted.path) else { return tr("The file changed after it was opened.") }
+        const kept = library.Find(app) else { return "" }
+        library.Remove(kept) else { return tr("The application could not be removed from your home folder.") }
+        return ""
+    }
+    if !appfiles.IsPackageName(wanted.id) { return tr("The package has a name that is not valid.") }
+    const guest = appfiles.UserGuest()
+    const problem = runInGuest("pkg remove " + wanted.id)
+    if guest.VersionOf(wanted.id) != "" { return if problem == "" { tr("The Linux shell did not remove the package.") } else { problem } }
+    guest.Release(wanted.id)
+    ""
+}

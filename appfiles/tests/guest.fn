@@ -1,0 +1,62 @@
+package appfiles
+
+import linux
+import std.bytes
+import std.fs
+import std.text
+
+fn put(path String, content String) void {
+    linux.WriteWhole(path, bytes.FromText(content)) else { panic("not written: " + path) }
+}
+
+fn sampleGuest() Guest {
+    const library = scratch()
+    const base = text.Copy(library.Data)
+    const guest = Guest { Storage = base + "/ush" Data = base + "/data" }
+    expect(makeFolders(guest.database() + "/info"))
+    expect(makeFolders(guest.root() + "/usr/share/applications"))
+    expect(makeFolders(guest.root() + "/usr/share/icons/hicolor/48x48/apps"))
+    expect(makeFolders(guest.root() + "/usr/share/icons/hicolor/scalable/apps"))
+    put(guest.database() + "/status", "Package: other\nStatus: install ok installed\nVersion: 9\n\nPackage: paint\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1:2.3-4\n\nPackage: gone\nStatus: deinstall ok config-files\nVersion: 5\n")
+    put(guest.database() + "/info/paint.list", "/.\n/usr\n/usr/share/applications/paint.desktop\n/usr/share/applications/hidden.desktop\n/usr/share/icons/hicolor/48x48/apps/paint.png\n/usr/share/icons/hicolor/scalable/apps/paint.svg\n")
+    put(guest.root() + "/usr/share/applications/paint.desktop", "# note\n[Desktop Entry]\nType=Application\nName=Paint\nName[it]=Disegno\nTryExec=paint\nExec=/usr/bin/paint --title \"My $HOME\" %F\nIcon=paint\nActions=new;\nMimeType=image/png;\n\n[Desktop Action new]\nName=New\nExec=paint --new\n")
+    put(guest.root() + "/usr/share/applications/hidden.desktop", "[Desktop Entry]\nName=Hidden\nExec=paint\nNoDisplay=true\n")
+    put(guest.root() + "/usr/share/icons/hicolor/scalable/apps/paint.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+    put(guest.root() + "/usr/share/icons/hicolor/48x48/apps/paint.png", "no picture")
+    guest
+}
+
+test "a package installed in the shell gets a menu entry that opens it there" {
+    const guest = sampleGuest()
+    const made = guest.Adopt("paint")
+    expect(made.Len() == 1)
+    const entry = fs.ReadTextSync(made.At(0), 65536) else { panic("no entry") }
+    expect(entryKey(entry, "Name") == "Paint" && text.Contains(entry, "Name[it]=Disegno\n"))
+    expect(entryKey(entry, "X-Sinty-Package") == "paint")
+    expect(text.StartsWith(entryKey(entry, "Exec"), "ush -c \"/usr/bin/paint --title "))
+    expect(!text.Contains(entry, "%F") && !text.Contains(entry, "--new") && !text.Contains(entry, "TryExec"))
+    expect(entryKey(entry, "Icon") == guest.Data + "/ush-icons/paint.svg")
+    expect(exists(guest.Data + "/ush-icons/paint.svg"))
+}
+
+test "removing a package takes only its own entries away" {
+    const guest = sampleGuest()
+    const made = guest.Adopt("paint")
+    expect(made.Len() == 1)
+    put(guest.Data + "/applications/ush-other.desktop", "[Desktop Entry]\nX-Sinty-Package=other\nExec=ush\n")
+    guest.Release("paint")
+    expect(!exists(made.At(0)) && !exists(guest.Data + "/ush-icons/paint.svg"))
+    expect(exists(guest.Data + "/applications/ush-other.desktop"))
+}
+
+test "the version of a package comes from the database, and only when it is installed" {
+    const guest = sampleGuest()
+    expect(guest.VersionOf("paint") == "1:2.3-4")
+    expect(guest.VersionOf("gone") == "")
+    expect(guest.VersionOf("pain") == "")
+}
+
+test "only real package names are accepted" {
+    expect(IsPackageName("libstdc++6") && IsPackageName("google-chrome-stable"))
+    expect(!IsPackageName("../paint") && !IsPackageName("paint; rm") && !IsPackageName("-paint") && !IsPackageName("p"))
+}

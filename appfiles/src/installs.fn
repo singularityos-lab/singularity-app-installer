@@ -1,0 +1,350 @@
+package appfiles
+
+import linux
+import std.bytes
+import std.env
+import std.format
+import std.fs
+import std.text
+import texts
+import sinty.collections as col
+
+/// An AppImage that has its own place and menu entry.
+struct Installed implements col.Cloner<Installed> {
+    Id String
+    Name String
+    Version String
+    Path String
+    Entry String
+
+    fn Clone(self) Installed {
+        Installed {
+            Id = text.Copy(self.Id)
+            Name = text.Copy(self.Name)
+            Version = text.Copy(self.Version)
+            Path = text.Copy(self.Path)
+            Entry = text.Copy(self.Entry)
+        }
+    }
+}
+
+/// Tells why an install did not happen. Nothing is left behind.
+enum InstallError {
+    /// The disk has no room for the application.
+    NoSpace
+    /// The file is not the one that was read before.
+    Changed
+    /// The user stopped it.
+    Cancelled
+    /// A file could not be written.
+    NotWritten
+}
+
+/// Where the applications of a user live.
+struct Library {
+    /// The data folder of the user, as $XDG_DATA_HOME gives it.
+    Data String
+
+    fn images(self) String { self.Data + "/appimages" }
+
+    fn entries(self) String { self.Data + "/applications" }
+
+    fn entryOf(self, id String) String { self.entries() + "/appimage-" + id + ".desktop" }
+
+    fn imageOf(self, id String) String { self.images() + "/" + id + ".AppImage" }
+
+    fn load(self, id String) Option<Installed> {
+        const entry = self.entryOf(id)
+        const content = fs.ReadTextSync(entry, 1048576) else { return .None }
+        const path = entryKey(content, "X-Sinty-AppImage")
+        if path == "" { return .None }
+        .Some(Installed {
+            Id = text.Copy(id)
+            Name = entryKey(content, "Name")
+            Version = entryKey(content, "X-AppImage-Version")
+            Path = path
+            Entry = entry
+        })
+    }
+
+    /// Every installed AppImage.
+    fn All(self) col.Vec<Installed> {
+        var found = col.NewVec<Installed>()
+        const opened = fs.OpenDir(self.entries()) else { return found }
+        var folder = opened
+        while true {
+            const step = folder.Next() else { break }
+            const name = step else { break }
+            if !text.StartsWith(name, "appimage-") || !text.EndsWith(name, ".desktop") { continue }
+            const one = self.load(withoutEnd(withoutStart(name, "appimage-"), ".desktop")) else { continue }
+            found.Push($one)
+        }
+        discard folder.Close()
+        found
+    }
+
+    /// The installed copy of the same application, whatever its version.
+    fn Find(self, app AppImage) Option<Installed> {
+        const all = self.All()
+        var index = 0
+        while index < all.Len() {
+            const one = col.At(all, index)
+            if one.Name == app.Name { return .Some(one) }
+            index += 1
+        }
+        .None
+    }
+
+    /// An identifier no other application uses.
+    fn freeId(self, name String) String {
+        const base = slug(name)
+        var id = text.Copy(base)
+        var turn u64 = 2
+        while turn < 1000 {
+            const there = fs.Exists(self.entryOf(id)) else { return id }
+            if !there { return id }
+            id = base + "-" + format.U64(turn)
+            turn += 1
+        }
+        id
+    }
+
+    /// Copies the application to its place and gives it a menu entry. `hash` is the one of the file
+    /// that was shown to the user; `progress` gets the bytes copied and answers false to stop.
+    fn Install(self, path String, app AppImage, hash String, progress fn(u64, u64) bool) Result<Installed, InstallError> {
+        if !makeFolders(self.images()) || !makeFolders(self.entries()) { return .Err(.NotWritten) }
+        const size = fs.Size(path) else { return .Err(.Changed) }
+        const space = linux.SpaceOf(self.images()) else { return .Err(.NotWritten) }
+        if space.Free < size + 1048576 { return .Err(.NoSpace) }
+        var id = ""
+        match self.Find(app) {
+            Some(old): { id = text.Copy(old.Id) }
+            None: { id = self.freeId(app.Name) }
+        }
+        const target = self.imageOf(id)
+        const partial = target + ".partial"
+        const copied = copyChecked(path, partial, size, hash, progress)
+        match copied {
+            Ok: {}
+            Err(problem): {
+                discard fs.RemoveFile(partial)
+                return .Err(problem)
+            }
+        }
+        const icon = self.writeIcon(id, app)
+        const entry = menuEntry(app.Entry, target, icon)
+        const kept = target + ".old"
+        discard fs.RemoveFile(kept)
+        const replacing = fs.Exists(target) else { return .Err(.NotWritten) }
+        if replacing { linux.Rename(target, kept) else { return .Err(.NotWritten) } }
+        const placed = finish(partial, target, self.entryOf(id), entry)
+        if !placed {
+            discard fs.RemoveFile(partial)
+            discard fs.RemoveFile(target)
+            if replacing { discard linux.Rename(kept, target) }
+            if !replacing && icon != "" { discard fs.RemoveFile(icon) }
+            return .Err(.NotWritten)
+        }
+        discard fs.RemoveFile(kept)
+        const done = self.load(id) else { return .Err(.NotWritten) }
+        .Ok(done)
+    }
+
+    fn writeIcon(self, id String, app AppImage) String { SaveIcon(app, self.images() + "/" + id) }
+
+    /// Takes the application away. The documents and settings it made stay.
+    fn Remove(self, app Installed) Result<void, InstallError> {
+        fs.RemoveFile(app.Entry) else { return .Err(.NotWritten) }
+        discard fs.RemoveFile(self.images() + "/" + app.Id + ".svg")
+        discard fs.RemoveFile(self.images() + "/" + app.Id + ".png")
+        fs.RemoveFile(self.imageOf(app.Id)) else { return .Err(.NotWritten) }
+        .Ok
+    }
+}
+
+/// Writes the icon of an AppImage next to `place`, with its own extension, and returns its path or "".
+fn SaveIcon(app AppImage, place String) String {
+    if app.Icon == "" { return "" }
+    const data = app.Image.Read(app.Icon) else { return "" }
+    const kind = iconKind(data)
+    if kind == "" { return "" }
+    const path = place + kind
+    linux.WriteWhole(path + ".partial", data) else { return "" }
+    linux.Rename(path + ".partial", path) else { return "" }
+    path
+}
+
+/// The applications of the user who runs the program.
+fn UserLibrary() Library {
+    const data = variable("XDG_DATA_HOME")
+    if data != "" { return Library { Data = data } }
+    Library { Data = variable("HOME") + "/.local/share" }
+}
+
+fn variable(name String) String {
+    const found = env.Get(name) else { return "" }
+    match found {
+        Some(value): text.Copy(value)
+        None: ""
+    }
+}
+
+fn slug(name String) String {
+    const data = bytes.FromText(name)
+    const size = sizeOfBytes(data)
+    var made = ""
+    var gap = false
+    var at u64 = 0
+    while at < size {
+        var code = codeAt(data, at)
+        at += 1
+        if code >= 65 && code <= 90 { code += 32 }
+        if !isDigit(code) && (code < 97 || code > 122) {
+            gap = made != ""
+            continue
+        }
+        if gap { made = made + "-" }
+        gap = false
+        made = made + texts.FromCode(code)
+    }
+    if made == "" { "application" } else { made }
+}
+
+fn makeFolders(path String) bool {
+    const parts = texts.Split(path, 47)
+    var whole = ""
+    var index = 0
+    while index < parts.Len() {
+        const part = parts.At(index)
+        index += 1
+        if part == "" { continue }
+        whole = whole + "/" + part
+        const there = fs.Exists(whole) else { return false }
+        if !there { fs.CreateDirectory(whole) else { return false } }
+    }
+    true
+}
+
+fn chunk() u64 { 1048576 }
+
+fn hexOf(data bytes.Bytes) String {
+    const digits = "0123456789abcdef"
+    const size = sizeOfBytes(data)
+    var written = ""
+    var at u64 = 0
+    while at < size {
+        const value = codeAt(data, at)
+        written = written + texts.Slice(digits, value / 16, value / 16 + 1) + texts.Slice(digits, value % 16, value % 16 + 1)
+        at += 1
+    }
+    written
+}
+
+/// The SHA-256 of a file in lowercase hexadecimal, or "" when it cannot be read.
+fn HashOf(path String) String {
+    const size = fs.Size(path) else { return "" }
+    var hasher = bytes.NewSha256()
+    var at u64 = 0
+    while at < size {
+        const data = linux.ReadRange(path, at, chunk()) else { return "" }
+        const count = sizeOfBytes(data)
+        if count == 0 { return "" }
+        hasher.WriteBytes(data) else { return "" }
+        at += count
+    }
+    const sum = hasher.Finish() else { return "" }
+    hexOf(sum)
+}
+
+fn copyChecked(from String, to String, size u64, hash String, progress fn(u64, u64) bool) Result<void, InstallError> {
+    linux.WriteWhole(to, bytes.FromText("")) else { return .Err(.NotWritten) }
+    var hasher = bytes.NewSha256()
+    var at u64 = 0
+    while at < size {
+        if !progress(at, size) { return .Err(.Cancelled) }
+        const data = linux.ReadRange(from, at, chunk()) else { return .Err(.Changed) }
+        const count = sizeOfBytes(data)
+        if count == 0 { return .Err(.Changed) }
+        hasher.WriteBytes(data) else { return .Err(.NotWritten) }
+        linux.WriteRange(to, at, data) else { return .Err(.NotWritten) }
+        at += count
+    }
+    const sum = hasher.Finish() else { return .Err(.NotWritten) }
+    if hexOf(sum) != hash { return .Err(.Changed) }
+    fs.SetExecutable(to, true) else { return .Err(.NotWritten) }
+    discard progress(size, size)
+    .Ok
+}
+
+fn finish(partial String, target String, entryPath String, entry String) bool {
+    linux.Rename(partial, target) else { return false }
+    fs.WriteTextAtomic(entryPath, entry, 1048576) else { return false }
+    true
+}
+
+fn iconKind(data bytes.Bytes) String {
+    if codeAt(data, 0) == 137 && codeAt(data, 1) == 80 { return ".png" }
+    const head = data.Slice(0, if sizeOfBytes(data) > 512 { 512 } else { sizeOfBytes(data) }) else { return "" }
+    const words = head.Text() else { return "" }
+    if text.Contains(words, "<svg") || text.Contains(words, "<?xml") { return ".svg" }
+    ""
+}
+
+/// A path as the first word of an Exec line.
+fn quotedPath(path String) String {
+    var safe = texts.Replace(path, "\\", "\\\\\\\\")
+    safe = texts.Replace(safe, "\"", "\\\\\"")
+    safe = texts.Replace(safe, "`", "\\\\`")
+    safe = texts.Replace(safe, "$", "\\\\$")
+    "\"" + texts.Replace(safe, "%", "%%") + "\""
+}
+
+/// What follows the program of an Exec line.
+fn argumentsOf(command String) String {
+    const line = texts.TrimSpace(command)
+    if text.StartsWith(line, "\"") {
+        const rest = texts.Cut(withoutStart(line, "\""), "\"")
+        return texts.TrimSpace(rest.After)
+    }
+    texts.TrimSpace(texts.Cut(line, " ").After)
+}
+
+/// The menu entry of the image, changed to start the installed copy.
+fn menuEntry(content String, target String, icon String) String {
+    const lines = texts.Split(content, 10)
+    var made = ""
+    var index = 0
+    while index < lines.Len() {
+        const line = texts.TrimSpace(lines.At(index))
+        index += 1
+        if line == "" { continue }
+        const halves = texts.Cut(line, "=")
+        const key = texts.TrimSpace(halves.Before)
+        if key == "TryExec" || key == "DBusActivatable" || key == "Path" || text.StartsWith(key, "X-Sinty-") { continue }
+        if key == "Exec" {
+            const rest = argumentsOf(halves.After)
+            made = made + "Exec=" + quotedPath(target) + if rest == "" { "\n" } else { " " + rest + "\n" }
+            continue
+        }
+        if key == "Icon" {
+            made = made + "Icon=" + if icon == "" { "application-x-executable\n" } else { icon + "\n" }
+            continue
+        }
+        made = made + line + "\n"
+        if line == "[Desktop Entry]" { made = made + "X-Sinty-AppImage=" + target + "\n" }
+    }
+    made
+}
+
+/// Copies a file only if it still is the one with that hash. Nothing is left when it is not.
+fn CopyFile(from String, to String, hash String) Result<void, InstallError> {
+    const size = fs.Size(from) else { return .Err(.Changed) }
+    const copied = copyChecked(from, to, size, hash, fn(done u64, total u64) bool { done <= total })
+    match copied {
+        Ok: .Ok
+        Err(problem): {
+            discard fs.RemoveFile(to)
+            .Err(problem)
+        }
+    }
+}

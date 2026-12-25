@@ -1,0 +1,114 @@
+package appfiles
+
+import std.env
+import std.fs
+import std.text
+import sinty.collections as col
+
+fn scratch() Library {
+    var parent = "/tmp"
+    match env.Get("TMPDIR") {
+        Ok(found): {
+            match found {
+                Some(path): { parent = text.Copy(path) }
+                None: {}
+            }
+        }
+        Err(_): {}
+    }
+    const made = fs.CreateTempDirectory(parent, "installs-") else { panic("no scratch folder") }
+    Library { Data = made }
+}
+
+fn going(done u64, total u64) bool { done <= total }
+
+fn stopping(done u64, total u64) bool { done > total }
+
+fn exists(path String) bool {
+    const there = fs.Exists(path) else { return false }
+    there
+}
+
+fn namesIn(path String) i32 {
+    const opened = fs.OpenDir(path) else { return -1 }
+    var folder = opened
+    var count = 0
+    while true {
+        const step = folder.Next() else { break }
+        const name = step else { break }
+        if text.ByteLen(name) > 0 { count += 1 }
+    }
+    discard folder.Close()
+    count
+}
+
+test "an application gets its place and its menu entry, and leaves nothing when removed" {
+    const library = scratch()
+    const path = "testdata/xz.AppImage"
+    const app = opened("xz")
+    const hash = HashOf(path)
+    expect(text.ByteLen(hash) == 64)
+    const done = library.Install(path, app, hash, going) else { panic("not installed") }
+    expect(done.Id == "sample-paint" && done.Name == "Sample Paint" && done.Version == "4.5")
+    expect(HashOf(done.Path) == hash)
+    const executable = fs.IsExecutable(done.Path) else { panic("no mode") }
+    expect(executable)
+    const entry = fs.ReadTextSync(done.Entry, 65536) else { panic("no entry") }
+    expect(text.Contains(entry, "Exec=\"" + done.Path + "\" %F\n"))
+    expect(text.Contains(entry, "Icon=" + library.Data + "/appimages/sample-paint.svg\n"))
+    expect(namesIn(library.images()) == 2)
+
+    const again = library.Install("testdata/zstd.AppImage", opened("zstd"), HashOf("testdata/zstd.AppImage"), going) else {
+        panic("not updated")
+    }
+    expect(again.Id == "sample-paint")
+    expect(library.All().Len() == 1)
+    expect(HashOf(again.Path) == HashOf("testdata/zstd.AppImage"))
+    expect(namesIn(library.images()) == 2)
+
+    library.Remove(again) else { panic("not removed") }
+    expect(namesIn(library.images()) == 0 && namesIn(library.entries()) == 0)
+    discard fs.RemoveTree(library.Data, 100, 8)
+}
+
+test "an install that stops leaves the older copy as it was" {
+    const library = scratch()
+    const path = "testdata/xz.AppImage"
+    const hash = HashOf(path)
+    const done = library.Install(path, opened("xz"), hash, going) else { panic("not installed") }
+    var changed = false
+    match library.Install("testdata/gzip.AppImage", opened("gzip"), hash, going) {
+        Ok(_): {}
+        Err(problem): {
+            match problem {
+                Changed: { changed = true }
+                _: {}
+            }
+        }
+    }
+    expect(changed)
+    var cancelled = false
+    match library.Install("testdata/gzip.AppImage", opened("gzip"), HashOf("testdata/gzip.AppImage"), stopping) {
+        Ok(_): {}
+        Err(problem): {
+            match problem {
+                Cancelled: { cancelled = true }
+                _: {}
+            }
+        }
+    }
+    expect(cancelled)
+    expect(HashOf(done.Path) == hash)
+    expect(namesIn(library.images()) == 2 && !exists(done.Path + ".partial"))
+    discard fs.RemoveTree(library.Data, 100, 8)
+}
+
+test "a menu entry starts the installed copy whatever the original says" {
+    const entry = menuEntry(
+        "[Desktop Entry]\nName=A\nTryExec=a\nExec=\"/usr/bin/a b\" --new %U\nIcon=a\n[Desktop Action X]\nExec=a --x\n", "/home/x y/100%.AppImage", ""
+    )
+    expect(text.Contains(entry, "Exec=\"/home/x y/100%%.AppImage\" --new %U\n"))
+    expect(text.Contains(entry, "Exec=\"/home/x y/100%%.AppImage\" --x\n"))
+    expect(!text.Contains(entry, "TryExec"))
+    expect(slug("GIMP 3.0 (beta)") == "gimp-3-0-beta")
+}

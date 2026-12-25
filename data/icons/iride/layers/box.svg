@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="236" height="236" viewBox="0 0 236 236" fill="none">
+  <defs>
+    <linearGradient id="ai_box" x1="118" y1="98" x2="118" y2="212" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#e6b878" />
+      <stop offset="0.55" stop-color="#d29a58" />
+      <stop offset="1" stop-color="#b67a3c" />
+    </linearGradient>
+    <linearGradient id="ai_side" x1="118" y1="190" x2="118" y2="222" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8a5626" />
+      <stop offset="1" stop-color="#5f3916" />
+    </linearGradient>
+  </defs>
+  <path d="M46 52H190Q204 52 207 66L214 98V190Q214 212 192 212H44Q22 212 22 190V98L29 66Q32 52 46 52Z" fill="url(#ai_side)" transform="translate(0 8)" />
+  <path d="M46 52H190Q204 52 207 66L214 98V190Q214 212 192 212H44Q22 212 22 190V98L29 66Q32 52 46 52Z" fill="url(#ai_box)" />
+</svg>

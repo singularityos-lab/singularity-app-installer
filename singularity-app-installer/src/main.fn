@@ -1,0 +1,95 @@
+package main
+
+import sinty
+import sinty.i18n
+import sit
+import sit.gio as gio
+import texts
+
+fn tr(message String) String { gio.Gettext(message) }
+
+fn main(args [String]) i32 {
+    i18n.SetLocale("singularity-app-installer", i18n.ProgramLocaleDirectory())
+    sinty.RunApp<installerState>("dev.sinty.app-installer", "singularity-app-installer", tr("App Installer"), true, args, fn(host sinty.AppHost) installerState {
+        installerState { host = host }
+    })
+}
+
+struct installerState implements sinty.AppState<installerState> {
+    host sinty.AppHost
+
+    fn Startup(&self, host sinty.AppHost) void {
+        discard host.AddCommand("quit", fn() void capture(host) {
+            const window = host.Application.Native.GetActiveWindow() else { return }
+            window.Close()
+        })
+        host.Application.SetAccels("app.quit", ["<Control>q"])
+        host.Application.SetAccels("win.close", ["<Control>w"])
+        discard self.host
+    }
+
+    fn CommandLine(&self, arguments texts.List, directory String) Option<sinty.StartupRequest> {
+        discard self.host
+        sinty.CommandLineRequest(arguments, directory)
+    }
+
+    fn BuildPlan(&self, $request sinty.StartupRequest) sinty.StartupPlan<installerState> {
+        discard self.host
+        var plan = sinty.NewStartupPlan<installerState>(.Structured)
+        plan.Version = "app-installer-1"
+        const files = request.Files()
+        var window = sinty.MainTask<installerState>("window", .Shell,
+            fn(&state installerState, context sinty.StartupContext) Result<void, sinty.StartupError> capture($files) {
+                showInstaller(state.host, files)
+                context.SetWindow(state.host.Application.Native.GetActiveWindow())
+                .Ok
+            })
+        window.Reaches(.ShellReady)
+        window.Reaches(.ContentReady)
+        window.Reaches(.Interactive)
+        plan.Add($window)
+        plan
+    }
+
+    fn HandleRequest(&self, $request sinty.StartupRequest) void { showInstaller(self.host, request.Files()) }
+
+    fn PrepareMove(&self) Result<void, sinty.MigrationError> {
+        discard self.host
+        .Ok
+    }
+
+    fn SaveModel(&self) sinty.Variant {
+        discard self.host
+        var model = sinty.NewVariantBuilder("a{sv}")
+        model.End()
+    }
+
+    fn RestoreModel(&self, model sinty.Variant) Result<void, sinty.MigrationError> {
+        discard self.host
+        discard model.Len()
+        .Ok
+    }
+
+    fn WindowKind(&self, window sit.Window) String {
+        discard self.host
+        discard window.IsActive()
+        ""
+    }
+
+    fn SaveWindow(&self, window sit.Window) sinty.Variant {
+        discard window.IsActive()
+        self.SaveModel()
+    }
+
+    fn MigrationFiles(&self) texts.List {
+        discard self.host
+        texts.NewList()
+    }
+
+    fn RebuildWindow(&self, kind String, data sinty.Variant) Option<sit.Window> {
+        discard self.host
+        discard kind
+        discard data.Len()
+        .None
+    }
+}

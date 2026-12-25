@@ -1,0 +1,365 @@
+package main
+
+import appfiles
+import linux
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.text
+import texts
+
+/// The parts of a window every page needs.
+struct installerWindow {
+    window sinty.AppWindow
+    area sit.ScrolledWindow
+}
+
+fn newInstallerWindow(host sinty.AppHost) installerWindow {
+    const window = host.NewWindow(tr("App Installer"), 560, 620)
+    const area = sit.NewScrolledWindow()
+    area.SetPolicy(sit.PolicyType.Never, sit.PolicyType.Automatic)
+    area.SetVexpand(true)
+    area.SetHexpand(true)
+    sinty.ApplyViewEdge(area)
+    window.ContentArea().Append(area)
+    installerWindow { window = window area = area }
+}
+
+/// Opens a window for each file, or the list of applications when there is none.
+fn showInstaller(host sinty.AppHost, files texts.List) void {
+    if files.Len() == 0 {
+        const ui = newInstallerWindow(host)
+        showApplications(ui)
+        ui.window.Window.Present()
+        return
+    }
+    var index = 0
+    while index < files.Len() {
+        const ui = newInstallerWindow(host)
+        openFile(ui, localPath(files.At(index)))
+        index += 1
+        ui.window.Window.Present()
+    }
+}
+
+/// The path of an address, or "" for a file that is not on this computer.
+fn localPath(address String) String {
+    const found = gio.FilenameFromUri(address) else { return "" }
+    text.Copy(found.Filename)
+}
+
+fn openFile(ui installerWindow, path String) void {
+    showBusy(ui, tr("Reading the file…"))
+    const place = text.Copy(path)
+    discard sinty.RunWithResult<offer>(
+        fn() offer capture($place) { readOffer(place) },
+        fn(found offer) void capture(ui) { showOffer(ui, found) }
+    )
+}
+
+fn page(spacing i32) sit.Box {
+    const box = sit.NewBox(sit.Orientation.Vertical, spacing)
+    box.SetMarginTop(24)
+    box.SetMarginBottom(32)
+    box.SetMarginStart(24)
+    box.SetMarginEnd(24)
+    box
+}
+
+fn showBusy(ui installerWindow, message String) void {
+    const status = sinty.NewStatusPage("", message, "")
+    const spinner = sit.NewSpinner()
+    spinner.SetSpinning(true)
+    spinner.SetSizeRequest(32, 32)
+    status.Add(spinner)
+    ui.area.SetChild(status.Root)
+}
+
+fn troubleText(problem trouble) String {
+    match problem {
+        None: ""
+        Unreadable: tr("The file cannot be opened. It may have been moved or deleted.")
+        WrongKind: tr("The file is neither an AppImage nor a Debian package.")
+        Damaged: tr("The file is damaged or incomplete. Download it again.")
+        Unsupported: tr("The file uses an older format or a compression that is not supported.")
+    }
+}
+
+fn showOffer(ui installerWindow, found offer) void {
+    if found.problem != trouble.None {
+        ui.area.SetChild(sinty.NewStatusPage("dialog-error-symbolic", tr("Cannot Read This File"), troubleText(found.problem)).Root)
+        return
+    }
+    const box = page(18)
+    box.Append(offerHead(found))
+    box.Append(detailsOf(found).AsWidget())
+    box.Append(accessOf(found).AsWidget())
+    const buttons = sit.NewBox(sit.Orientation.Horizontal, 12)
+    buttons.SetHalign(sit.Align.End)
+    if found.installed != "" {
+        const removing = sit.NewButtonWithLabel(tr("Remove"))
+        removing.AddCssClass("pill")
+        removing.AddCssClass("destructive-action")
+        const target = found.Clone()
+        discard removing.OnClicked(fn() void capture(ui, $target) { removeOffer(ui, target) })
+        buttons.Append(removing)
+    }
+    const installing = sit.NewButtonWithLabel(installLabel(found))
+    installing.AddCssClass("pill")
+    installing.AddCssClass("suggested-action")
+    installing.SetSensitive(blocker(found) == "")
+    const wanted = found.Clone()
+    discard installing.OnClicked(fn() void capture(ui, $wanted) { installOffer(ui, wanted) })
+    buttons.Append(installing)
+    box.Append(buttons)
+    ui.area.SetChild(sinty.NewClamp(box, 600))
+    discard installing.GrabFocus()
+}
+
+fn offerHead(found offer) sit.Box {
+    const head = sit.NewBox(sit.Orientation.Horizontal, 16)
+    const icon = sit.NewImage()
+    if found.icon != "" { icon.SetFromFile(found.icon) } else { icon.SetFromIconName("package-x-generic") }
+    icon.SetPixelSize(64)
+    icon.SetValign(sit.Align.Center)
+    head.Append(icon)
+    const words = sit.NewBox(sit.Orientation.Vertical, 4)
+    words.SetValign(sit.Align.Center)
+    words.SetHexpand(true)
+    const title = sit.NewLabel(found.name)
+    title.SetXalign(0)
+    title.SetWrap(true)
+    title.AddCssClass("title-2")
+    words.Append(title)
+    if found.summary != "" {
+        const about = sit.NewLabel(found.summary)
+        about.SetXalign(0)
+        about.SetWrap(true)
+        about.AddCssClass("dim-label")
+        words.Append(about)
+    }
+    head.Append(words)
+    head
+}
+
+fn installLabel(found offer) String {
+    if found.installed == "" { return tr("Install") }
+    if found.order > 0 { return tr("Update") }
+    if found.order == 0 { return tr("Install Again") }
+    tr("Install Older Version")
+}
+
+/// Why the file cannot be installed on this computer, or "".
+fn blocker(found offer) String {
+    if !found.runsHere() { return i18n.Fill1(tr("Made for %s computers. It cannot run on this one."), found.machine) }
+    if found.linuxPackage && gio.FindProgramInPath("ush") == "" { return tr("The Linux shell is not installed on this computer.") }
+    ""
+}
+
+fn versionText(found offer) String {
+    const version = if found.version == "" { tr("Unknown") } else { text.Copy(found.version) }
+    if found.installed == "" || found.installed == "?" || found.order == 0 { return version }
+    i18n.Fill2(tr("%s, replaces %s"), version, found.installed)
+}
+
+fn detailsOf(found offer) sinty.PreferencesGroup {
+    const group = sinty.NewPreferencesGroup("")
+    addDetail(group, tr("Version"), versionText(found))
+    addDetail(group, tr("Kind"), if found.linuxPackage { tr("Debian package") } else { tr("AppImage") })
+    addDetail(group, tr("Size"), gio.FormatSize(found.size))
+    const print = sinty.NewActionRow(tr("SHA-256"), found.hash)
+    group.AddRow(print.AsWidget())
+    group
+}
+
+fn addDetail(group sinty.PreferencesGroup, title String, value String) void {
+    const row = sinty.NewActionRow(title, "")
+    const label = sit.NewLabel(value)
+    label.AddCssClass("dim-label")
+    label.SetWrap(true)
+    row.AddSuffix(label)
+    group.AddRow(row.AsWidget())
+}
+
+fn accessOf(found offer) sinty.PreferencesGroup {
+    const group = sinty.NewPreferencesGroup("")
+    const problem = blocker(found)
+    if problem != "" {
+        const row = sinty.NewActionRow(tr("Not Available Here"), problem)
+        row.SetIconName("dialog-warning-symbolic")
+        group.AddRow(row.AsWidget())
+        return group
+    }
+    const source = sinty.NewActionRow(tr("Not From the Store"), tr("Nobody has checked this file. Install it only if you trust where it came from."))
+    source.SetIconName("dialog-warning-symbolic")
+    group.AddRow(source.AsWidget())
+    if found.linuxPackage {
+        const kept = sinty.NewActionRow(tr("Runs in the Linux Shell"), tr("It reaches only the folders you share with Linux."))
+        kept.SetIconName("utilities-terminal-symbolic")
+        group.AddRow(kept.AsWidget())
+        return group
+    }
+    const open = sinty.NewActionRow(tr("Runs With Your Account"), tr("It can read and change your files."))
+    open.SetIconName("folder-symbolic")
+    group.AddRow(open.AsWidget())
+    group
+}
+
+fn installOffer(ui installerWindow, wanted offer) void {
+    const status = sinty.NewStatusPage("", i18n.Fill1(tr("Installing %s"), wanted.name), "")
+    const ring = sinty.NewCircularProgress(120)
+    ring.Widget.SetHalign(sit.Align.Center)
+    const source = concurrent.NewCancellationSource()
+    const stop = source.Token()
+    if wanted.linuxPackage {
+        const spinner = sit.NewSpinner()
+        spinner.SetSpinning(true)
+        spinner.SetSizeRequest(32, 32)
+        status.SetDescription(tr("Downloading and setting up what the package needs. This can take a few minutes."))
+        status.Add(spinner)
+        discard status.Root.OnDestroy(fn() void capture($source) { source.Cancel() })
+    } else {
+        status.Add(ring.Widget)
+        const button = sit.NewButtonWithLabel(tr("Cancel"))
+        button.AddCssClass("pill")
+        button.SetHalign(sit.Align.Center)
+        discard button.OnClicked(fn() void capture($source) { source.Cancel() })
+        status.Add(button)
+    }
+    ui.area.SetChild(status.Root)
+    const progress = sinty.NewWorkerProgress(fn(done i64, total i64) void capture(ring) {
+        if total > 0 { ring.SetFraction(sinty.FloatOf(done) / sinty.FloatOf(total)) }
+    })
+    const job = wanted.Clone()
+    const shown = wanted.Clone()
+    discard sinty.RunCancellable<outcome>(
+        stop,
+        fn(asked concurrent.Cancellation) outcome capture($job, $progress) { install(job, progress, asked) },
+        fn(result outcome) void capture(ui, $shown) { showOutcome(ui, shown, result) }
+    )
+}
+
+fn showOutcome(ui installerWindow, wanted offer, result outcome) void {
+    if result.cancelled {
+        showOffer(ui, wanted)
+        return
+    }
+    if result.problem != "" {
+        const failed = sinty.NewStatusPage("dialog-error-symbolic", i18n.Fill1(tr("%s Was Not Installed"), wanted.name), result.problem)
+        const again = sit.NewButtonWithLabel(tr("Go Back"))
+        again.AddCssClass("pill")
+        again.SetHalign(sit.Align.Center)
+        const kept = wanted.Clone()
+        discard again.OnClicked(fn() void capture(ui, $kept) { showOffer(ui, kept) })
+        failed.Add(again)
+        ui.area.SetChild(failed.Root)
+        return
+    }
+    const about = if result.entry == "" { tr("It has no window. Use it from the Linux shell.") } else { tr("Find it in the launcher.") }
+    const done = sinty.NewStatusPage("object-select-symbolic", i18n.Fill1(tr("%s Is Installed"), wanted.name), about)
+    const buttons = sit.NewBox(sit.Orientation.Horizontal, 12)
+    buttons.SetHalign(sit.Align.Center)
+    const trash = sit.NewButtonWithLabel(tr("Move the File to Trash"))
+    trash.AddCssClass("pill")
+    const path = text.Copy(wanted.path)
+    discard trash.OnClicked(fn() void capture(trash, $path) {
+        match gio.FileTrash(path) {
+            Ok: trash.SetLabel(tr("Moved to Trash"))
+            Err(problem): trash.SetLabel(problem.Message)
+        }
+        trash.SetSensitive(false)
+    })
+    buttons.Append(trash)
+    if result.entry != "" {
+        const opening = sit.NewButtonWithLabel(tr("Open"))
+        opening.AddCssClass("pill")
+        opening.AddCssClass("suggested-action")
+        const id = withoutSuffix(gio.PathBasename(result.entry), ".desktop")
+        discard opening.OnClicked(fn() void capture(ui, $id) {
+            const problem = sinty.LaunchDesktopApp(id)
+            if problem != "" { sit.Warning("singularity-app-installer", problem) }
+            ui.window.Window.Close()
+        })
+        buttons.Append(opening)
+    }
+    done.Add(buttons)
+    ui.area.SetChild(done.Root)
+}
+
+fn removeOffer(ui installerWindow, wanted offer) void {
+    showBusy(ui, i18n.Fill1(tr("Removing %s"), wanted.name))
+    const job = wanted.Clone()
+    const shown = wanted.Clone()
+    discard sinty.RunWithResult<String>(
+        fn() String capture($job) { removeInstalled(job) },
+        fn(problem String) void capture(ui, $shown) {
+            if problem == "" {
+                const done = sinty.NewStatusPage("object-select-symbolic", i18n.Fill1(tr("%s Was Removed"), shown.name), tr("Its documents and settings are still in your home folder."))
+                ui.area.SetChild(done.Root)
+                return
+            }
+            ui.area.SetChild(sinty.NewStatusPage("dialog-error-symbolic", i18n.Fill1(tr("%s Was Not Removed"), shown.name), problem).Root)
+        }
+    )
+}
+
+/// The first page: a file to choose and the applications already installed from files.
+fn showApplications(ui installerWindow) void {
+    const box = page(18)
+    const welcome = sinty.NewWelcomePage("dev.sinty.app-installer", tr("App Installer"), tr("Installs AppImage files and Debian packages"))
+    welcome.SetEmbedded(true)
+    welcome.AddAction("document-open-symbolic", tr("Choose a File"), tr("An .AppImage or a .deb"), fn() void capture(ui) { chooseFile(ui) })
+    box.Append(welcome.Root)
+    const all = appfiles.UserLibrary().All()
+    if all.Len() > 0 {
+        const group = sinty.NewPreferencesGroup(tr("Installed From Files"))
+        var index = 0
+        while index < all.Len() {
+            group.AddRow(installedRow(ui, col.At(all, index)))
+            index += 1
+        }
+        box.Append(group.AsWidget())
+    }
+    ui.area.SetChild(sinty.NewClamp(box, 600))
+}
+
+fn installedRow(ui installerWindow, app appfiles.Installed) sit.WidgetRef {
+    const row = sinty.NewActionRow(app.Name, app.Version)
+    const removing = sit.NewButtonWithLabel(tr("Remove"))
+    removing.AddCssClass("pill")
+    removing.SetValign(sit.Align.Center)
+    const target = app.Clone()
+    discard removing.OnClicked(fn() void capture(ui, row, $target) {
+        match appfiles.UserLibrary().Remove(target) {
+            Ok: showApplications(ui)
+            Err(_): row.SetSubtitle(tr("Could not be removed"))
+        }
+    })
+    row.AddSuffix(removing)
+    row.AsWidget()
+}
+
+fn chooseFile(ui installerWindow) void {
+    const dialog = sit.NewFileDialog()
+    dialog.SetTitle(tr("Choose a File"))
+    const filters = sinty.NewFileFilters()
+    const known = sit.NewFileFilter()
+    known.SetName(tr("AppImage and Debian Packages"))
+    known.AddSuffix("appimage")
+    known.AddSuffix("deb")
+    filters.Add(known)
+    filters.Apply(dialog)
+    dialog.SetDefaultFilter(known)
+    dialog.OpenAsync(.Some(ui.window.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture(ui) {
+        const file = asked.OpenFinish($result) else { return }
+        openFile(ui, localPath(file))
+    })
+}
+
+fn withoutSuffix(value String, ending String) String {
+    if !text.EndsWith(value, ending) { return text.Copy(value) }
+    texts.Slice(value, 0, text.ByteLen(value) - text.ByteLen(ending))
+}

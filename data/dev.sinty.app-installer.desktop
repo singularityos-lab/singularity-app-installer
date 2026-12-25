@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=App Installer
+Comment=Install AppImage files and Debian packages
+Exec=singularity-app-installer %U
+Icon=dev.sinty.app-installer
+Terminal=false
+Type=Application
+Categories=System;PackageManager;
+X-Sinty-FormFactors=desktop;tablet;phone
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;application/vnd.debian.binary-package;application/x-deb;application/x-debian-package;
+Keywords=appimage;deb;package;install;software;
+StartupWMClass=dev.sinty.app-installer

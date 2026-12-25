@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="236" height="236" viewBox="0 0 236 236" fill="none">
+  <defs>
+    <linearGradient id="ai_arrow" x1="118" y1="106" x2="118" y2="182" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7fb0ff" />
+      <stop offset="0.55" stop-color="#3a6fe6" />
+      <stop offset="1" stop-color="#2451c4" />
+    </linearGradient>
+  </defs>
+  <path d="M106 112Q106 106 112 106H124Q130 106 130 112V146H144Q153 146 147 153L123 180Q118 185 113 180L89 153Q83 146 92 146H106Z" fill="url(#ai_arrow)" />
+</svg>

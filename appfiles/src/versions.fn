@@ -1,0 +1,112 @@
+package appfiles
+
+import std.bytes
+import texts
+
+fn codeAt(data bytes.Bytes, at u64) u64 {
+    const next = data.At(at) else { return 0 }
+    u64.From(next)
+}
+
+fn isDigit(code u64) bool { code >= 48 && code <= 57 }
+
+/// The place of a letter in the order of Debian: "~" sorts before the end, letters before the rest.
+fn orderOf(code u64) i64 {
+    if code == 126 { return -1 }
+    if code == 0 || isDigit(code) { return 0 }
+    const place = i64.From(code) else { return 0 }
+    if (code >= 65 && code <= 90) || (code >= 97 && code <= 122) { return place }
+    place + 256
+}
+
+struct place {
+    left u64
+    right u64
+}
+
+fn compareLetters(left bytes.Bytes, right bytes.Bytes, &at place) i32 {
+    while true {
+        const one = codeAt(left, at.left)
+        const other = codeAt(right, at.right)
+        const oneEnds = one == 0 || isDigit(one)
+        const otherEnds = other == 0 || isDigit(other)
+        if oneEnds && otherEnds { return 0 }
+        const first = orderOf(one)
+        const second = orderOf(other)
+        if first < second { return -1 }
+        if first > second { return 1 }
+        at.left += 1
+        at.right += 1
+    }
+    0
+}
+
+fn compareDigits(left bytes.Bytes, right bytes.Bytes, &at place) i32 {
+    while codeAt(left, at.left) == 48 { at.left += 1 }
+    while codeAt(right, at.right) == 48 { at.right += 1 }
+    var verdict = 0
+    while true {
+        const one = codeAt(left, at.left)
+        const other = codeAt(right, at.right)
+        if !isDigit(one) && !isDigit(other) { return verdict }
+        if !isDigit(one) { return -1 }
+        if !isDigit(other) { return 1 }
+        if verdict == 0 && one < other { verdict = -1 }
+        if verdict == 0 && one > other { verdict = 1 }
+        at.left += 1
+        at.right += 1
+    }
+    verdict
+}
+
+fn comparePart(left String, right String) i32 {
+    const one = bytes.FromText(left)
+    const other = bytes.FromText(right)
+    const oneSize = sizeOfBytes(one)
+    const otherSize = sizeOfBytes(other)
+    var at = place { left = 0 right = 0 }
+    while at.left < oneSize || at.right < otherSize {
+        const letters = compareLetters(one, other, &at)
+        if letters != 0 { return letters }
+        const digits = compareDigits(one, other, &at)
+        if digits != 0 { return digits }
+    }
+    0
+}
+
+struct versionParts {
+    epoch String
+    upstream String
+    revision String
+}
+
+fn partsOf(version String) versionParts {
+    const data = bytes.FromText(version)
+    const size = sizeOfBytes(data)
+    var colon = size
+    var dash = size
+    var at u64 = 0
+    while at < size {
+        const code = codeAt(data, at)
+        if code == 58 && colon == size { colon = at }
+        if code == 45 { dash = at }
+        at += 1
+    }
+    const start = if colon < size { colon + 1 } else { 0 }
+    versionParts {
+        epoch = if colon < size { texts.Slice(version, 0, colon) } else { "0" }
+        upstream = texts.Slice(version, start, dash)
+        revision = if dash < size { texts.Slice(version, dash + 1, size) } else { "0" }
+    }
+}
+
+/// Orders two versions as dpkg does: below 0 when the first is older, 0 when they are the same.
+fn CompareVersions(left String, right String) i32 {
+    const one = partsOf(left)
+    const other = partsOf(right)
+    const epochs = comparePart(one.epoch, other.epoch)
+    if epochs != 0 { return epochs }
+    const upstream = comparePart(one.upstream, other.upstream)
+    if upstream != 0 { return upstream }
+    comparePart(one.revision, other.revision)
+}

@@ -1,0 +1,128 @@
+package main
+
+import appfiles
+import linux
+import sit.gio as gio
+import std.fs
+import std.text
+import texts
+
+/// What stopped the program from reading or installing a file.
+enum trouble {
+    None
+    Unreadable
+    WrongKind
+    Damaged
+    Unsupported
+}
+
+/// What the window shows of a file, read away from the interface.
+struct offer {
+    path String
+    problem trouble
+    name String
+    id String
+    summary String
+    version String
+    machine String
+    hash String
+    icon String
+    updates String
+    size u64
+    signed bool
+    linuxPackage bool
+    scripts bool
+    installed String
+    order i32
+
+    fn Clone(self) offer {
+        offer {
+            path = text.Copy(self.path) problem = self.problem name = text.Copy(self.name) id = text.Copy(self.id)
+            summary = text.Copy(self.summary) version = text.Copy(self.version) machine = text.Copy(self.machine)
+            hash = text.Copy(self.hash) icon = text.Copy(self.icon) updates = text.Copy(self.updates) size = self.size
+            signed = self.signed linuxPackage = self.linuxPackage scripts = self.scripts
+            installed = text.Copy(self.installed) order = self.order
+        }
+    }
+
+    fn runsHere(self) bool {
+        const here = linux.Machine()
+        if self.machine == "all" || self.machine == here { return true }
+        (here == "x86_64" && self.machine == "amd64") || (here == "aarch64" && self.machine == "arm64")
+    }
+}
+
+fn blankOffer(path String, problem trouble) offer {
+    offer {
+        path = text.Copy(path) problem = problem name = gio.PathBasename(path) id = "" summary = "" version = "" machine = ""
+        hash = "" icon = "" updates = "" size = 0 signed = false linuxPackage = false scripts = false installed = "" order = 0
+    }
+}
+
+fn troubleOf(problem appfiles.Error) trouble {
+    match problem {
+        Unreadable: .Unreadable
+        WrongKind: .WrongKind
+        Unsupported: .Unsupported
+        _: .Damaged
+    }
+}
+
+/// Reads a file without running any of it.
+fn readOffer(path String) offer {
+    match appfiles.ReadAppImage(path) {
+        Ok(app): { return imageOffer(path, app) }
+        Err(problem): {
+            const said = troubleOf(problem)
+            if said != trouble.WrongKind { return blankOffer(path, said) }
+        }
+    }
+    match appfiles.ReadDeb(path) {
+        Ok(deb): packageOffer(path, deb)
+        Err(problem): blankOffer(path, troubleOf(problem))
+    }
+}
+
+fn imageOffer(path String, app appfiles.AppImage) offer {
+    var made = blankOffer(path, .None)
+    if app.Name != "" { made.name = text.Copy(app.Name) }
+    made.summary = text.Copy(app.Comment)
+    made.version = text.Copy(app.Version)
+    made.machine = text.Copy(app.Architecture)
+    made.updates = text.Copy(app.Updates)
+    made.signed = app.Signed
+    made.hash = appfiles.HashOf(path)
+    made.size = weightOf(path)
+    const cache = gio.XdgUserCacheDir() + "/singularity-app-installer"
+    discard gio.MkdirWithParents(cache, 448)
+    made.icon = appfiles.SaveIcon(app, cache + "/" + made.hash)
+    match appfiles.UserLibrary().Find(app) {
+        Some(old): {
+            made.installed = if old.Version == "" { "?" } else { text.Copy(old.Version) }
+            made.order = appfiles.CompareVersions(app.Version, old.Version)
+        }
+        None: {}
+    }
+    made
+}
+
+fn packageOffer(path String, deb appfiles.Deb) offer {
+    var made = blankOffer(path, .None)
+    made.name = text.Copy(deb.Name)
+    made.id = text.Copy(deb.Name)
+    made.summary = text.Copy(deb.Summary)
+    made.version = text.Copy(deb.Version)
+    made.machine = text.Copy(deb.Architecture)
+    made.hash = appfiles.HashOf(path)
+    made.size = if deb.InstalledKib > 0 { deb.InstalledKib * 1024 } else { weightOf(path) }
+    made.linuxPackage = true
+    made.scripts = deb.Scripts.Len() > 0
+    made.installed = appfiles.UserGuest().VersionOf(deb.Name)
+    if made.installed != "" { made.order = appfiles.CompareVersions(deb.Version, made.installed) }
+    made
+}
+
+fn weightOf(path String) u64 {
+    const size = fs.Size(path) else { return 0 }
+    size
+}
