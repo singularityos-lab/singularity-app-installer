@@ -3,6 +3,7 @@ package main
 import appfiles
 import sinty.i18n
 import sinty
+import sit.gio as gio
 import std.concurrent
 import std.fs
 import std.text
@@ -25,6 +26,7 @@ fn install(wanted offer, progress sinty.WorkerProgress, stop concurrent.Cancella
 
 fn installImage(wanted offer, progress sinty.WorkerProgress, stop concurrent.Cancellation) outcome {
     const app = appfiles.ReadAppImage(wanted.path) else { return failedWith(tr("The file changed after it was opened.")) }
+    if app.Script && gio.FindProgramInPath("bash") == "" && gio.FindProgramInPath("ush") != "" { return installInGuest(wanted, app, stop) }
     const told = progress.Clone()
     const asked = stop.Clone()
     const done = appfiles.UserLibrary().Install(wanted.path, app, wanted.hash, fn(copied u64, total u64) bool capture($told, $asked) {
@@ -60,6 +62,50 @@ fn runInGuest(command String) String {
     if written == "" { tr("The Linux shell stopped before it was done.") } else { written }
 }
 
+/// Where the Linux shell keeps the applications unpacked from AppImages, from its home.
+fn guestFolder(id String) String { ".local/share/appimages/" + id }
+
+/// The home of the Linux shell, made ready when it was never opened, or what went wrong.
+fn guestReady(guest appfiles.Guest) String {
+    if there(guest.Home()) { return "" }
+    const problem = runInGuest("true")
+    if there(guest.Home()) { return "" }
+    if problem == "" { tr("The Linux shell could not be prepared.") } else { problem }
+}
+
+/// Unpacks an application that a script starts in the Linux shell: the system itself has no shell to run it.
+fn installInGuest(wanted offer, app appfiles.AppImage, stop concurrent.Cancellation) outcome {
+    const guest = appfiles.UserGuest()
+    const unready = guestReady(guest)
+    if unready != "" { return failedWith(unready) }
+    if stop.IsRequested() { return outcome { problem = "" entry = "" cancelled = true } }
+    const library = appfiles.UserLibrary()
+    const id = library.GuestId(app)
+    const folder = guestFolder(id)
+    const name = ".app-installer-" + id + ".AppImage"
+    const place = guest.Home() + "/" + name
+    appfiles.CopyFile(wanted.path, place, wanted.hash) else { return failedWith(tr("The file changed or could not be copied.")) }
+    const unpack = "set -e; new=\"$HOME/" + folder + ".new\"; rm -rf \"$new\"; mkdir -p \"$new\"; cd \"$new\"; chmod 755 \"$HOME/" + name +
+        "\"; \"$HOME/" + name + "\" --appimage-extract > /dev/null; rm -rf \"$HOME/" + folder + "\"; mv squashfs-root \"$HOME/" + folder +
+        "\"; cd; rm -rf \"$new\""
+    const problem = runInGuest(unpack)
+    discard fs.RemoveFile(place)
+    if problem != "" { return failedWith(problem) }
+    const kept = library.EnterGuest(id, app, guest.Home() + "/" + folder, folder) else { return failedWith(tr("The application could not be written to your home folder.")) }
+    outcome { problem = "" entry = text.Copy(kept.Entry) cancelled = false }
+}
+
+/// Takes an installed AppImage away from where it is and returns what went wrong, or "".
+fn removeImage(app appfiles.Installed) String {
+    const library = appfiles.UserLibrary()
+    if !library.Holds(app) {
+        const problem = runInGuest("rm -rf \"$HOME/" + guestFolder(app.Id) + "\"")
+        if problem != "" { return problem }
+    }
+    library.Remove(app) else { return tr("The application could not be removed from your home folder.") }
+    ""
+}
+
 fn lastLine(output String) String {
     const lines = texts.Split(output, 10)
     var index = lines.Len() - 1
@@ -79,10 +125,8 @@ fn there(path String) bool {
 fn installPackage(wanted offer, stop concurrent.Cancellation) outcome {
     if !appfiles.IsPackageName(wanted.id) { return failedWith(tr("The package has a name that is not valid.")) }
     const guest = appfiles.UserGuest()
-    if !there(guest.Home()) {
-        const problem = runInGuest("true")
-        if !there(guest.Home()) { return failedWith(if problem == "" { tr("The Linux shell could not be prepared.") } else { problem }) }
-    }
+    const unready = guestReady(guest)
+    if unready != "" { return failedWith(unready) }
     if stop.IsRequested() { return outcome { problem = "" entry = "" cancelled = true } }
     const name = ".app-installer-" + wanted.id + ".deb"
     const place = guest.Home() + "/" + name
@@ -103,8 +147,7 @@ fn removeInstalled(wanted offer) String {
         const library = appfiles.UserLibrary()
         const app = appfiles.ReadAppImage(wanted.path) else { return tr("The file changed after it was opened.") }
         const kept = library.Find(app) else { return "" }
-        library.Remove(kept) else { return tr("The application could not be removed from your home folder.") }
-        return ""
+        return removeImage(kept)
     }
     if !appfiles.IsPackageName(wanted.id) { return tr("The package has a name that is not valid.") }
     const guest = appfiles.UserGuest()

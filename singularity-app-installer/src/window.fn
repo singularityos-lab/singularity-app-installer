@@ -333,10 +333,14 @@ fn installedRow(ui installerWindow, app appfiles.Installed) sit.WidgetRef {
     removing.SetValign(sit.Align.Center)
     const target = app.Clone()
     discard removing.OnClicked(fn() void capture(ui, row, $target) {
-        match appfiles.UserLibrary().Remove(target) {
-            Ok: showApplications(ui)
-            Err(_): row.SetSubtitle(tr("Could not be removed"))
-        }
+        const wanted = target.Clone()
+        discard sinty.RunWithResult<String>(fn() String capture($wanted) { removeImage(wanted) }, fn(problem String) void capture(ui, row) {
+            if problem == "" {
+                showApplications(ui)
+                return
+            }
+            row.SetSubtitle(tr("Could not be removed"))
+        })
     })
     row.AddSuffix(removing)
     row.AsWidget()

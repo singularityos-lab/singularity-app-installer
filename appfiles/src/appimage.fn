@@ -21,6 +21,8 @@ struct AppImage {
     Entry String
     /// The path of the icon inside the image, or "".
     Icon String
+    /// Whether a script starts it, so that it needs a system with a shell.
+    Script bool
     Image Squash
 }
 
@@ -167,6 +169,13 @@ fn iconFile(image Squash, names col.Vec<Entry>, icon String) String {
     ".DirIcon"
 }
 
+fn startsWithScript(image Squash) bool {
+    const start = image.Read("AppRun") else { return false }
+    const mark = little(start, 0, 2) else { return false }
+    // "#!"
+    mark == 8483
+}
+
 /// Reads what an AppImage says of its application, without running any of it.
 fn ReadAppImage(path String) Result<AppImage, Error> {
     const file = openProgram(path) else problem { return .Err(problem) }
@@ -186,6 +195,7 @@ fn ReadAppImage(path String) Result<AppImage, Error> {
         Signed = sectionText(file, ".sha256_sig") != ""
         Entry = entry
         Icon = icon
+        Script = startsWithScript(image)
         Image = image
     })
 }

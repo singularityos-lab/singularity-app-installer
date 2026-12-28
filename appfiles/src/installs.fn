@@ -132,7 +132,7 @@ struct Library {
             }
         }
         const icon = self.writeIcon(id, app)
-        const entry = menuEntry(app.Entry, target, icon)
+        const entry = menuEntry(app.Entry, target, "", icon)
         const kept = target + ".old"
         discard fs.RemoveFile(kept)
         const replacing = fs.Exists(target) else { return .Err(.NotWritten) }
@@ -150,6 +150,28 @@ struct Library {
         .Ok(done)
     }
 
+    /// The identifier for an application that lives in the Linux shell.
+    fn GuestId(self, app AppImage) String {
+        match self.Find(app) {
+            Some(old): text.Copy(old.Id)
+            None: self.freeId(app.Name)
+        }
+    }
+
+    /// Gives a menu entry to an application unpacked in the Linux shell. `place` is its folder as the
+    /// desktop sees it, `name` the same folder from the home of the shell.
+    fn EnterGuest(self, id String, app AppImage, place String, name String) Result<Installed, InstallError> {
+        if !makeFolders(self.images()) || !makeFolders(self.entries()) { return .Err(.NotWritten) }
+        const icon = self.writeIcon(id, app)
+        fs.WriteTextAtomic(self.entryOf(id), menuEntry(app.Entry, place, name, icon), 1048576) else { return .Err(.NotWritten) }
+        discard fs.RemoveFile(self.imageOf(id))
+        const done = self.load(id) else { return .Err(.NotWritten) }
+        .Ok(done)
+    }
+
+    /// Whether the application is a file here, and not a folder in the Linux shell.
+    fn Holds(self, app Installed) bool { app.Path == self.imageOf(app.Id) }
+
     fn writeIcon(self, id String, app AppImage) String { SaveIcon(app, self.images() + "/" + id) }
 
     /// Takes the application away. The documents and settings it made stay.
@@ -157,6 +179,7 @@ struct Library {
         fs.RemoveFile(app.Entry) else { return .Err(.NotWritten) }
         discard fs.RemoveFile(self.images() + "/" + app.Id + ".svg")
         discard fs.RemoveFile(self.images() + "/" + app.Id + ".png")
+        if !self.Holds(app) { return .Ok }
         fs.RemoveFile(self.imageOf(app.Id)) else { return .Err(.NotWritten) }
         .Ok
     }
@@ -310,7 +333,8 @@ fn argumentsOf(command String) String {
 }
 
 /// The menu entry of the image, changed to start the installed copy.
-fn menuEntry(content String, target String, icon String) String {
+/// `folder` is where the Linux shell has it unpacked, from its home, or "" when it runs here.
+fn menuEntry(content String, target String, folder String, icon String) String {
     const lines = texts.Split(content, 10)
     var made = ""
     var index = 0
@@ -323,6 +347,11 @@ fn menuEntry(content String, target String, icon String) String {
         if key == "TryExec" || key == "DBusActivatable" || key == "Path" || text.StartsWith(key, "X-Sinty-") { continue }
         if key == "Exec" {
             const rest = argumentsOf(halves.After)
+            if folder != "" {
+                const command = "exec \"$HOME/" + folder + "/AppRun\" " + withoutCodes(rest)
+                made = made + "Exec=ush -c " + quotedPath(texts.TrimSpace(command)) + "\n"
+                continue
+            }
             made = made + "Exec=" + quotedPath(target) + if rest == "" { "\n" } else { " " + rest + "\n" }
             continue
         }
