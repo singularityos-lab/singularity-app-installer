@@ -355,7 +355,7 @@ fn chooseFile(ui installerWindow) void {
     dialog.SetDefaultFilter(known)
     dialog.OpenAsync(.Some(ui.window.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture(ui) {
         const file = asked.OpenFinish($result) else { return }
-        openFile(ui, localPath(file))
+        openFile(ui, file)
     })
 }
 
