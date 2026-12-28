@@ -6,6 +6,21 @@ import std.fs
 import std.text
 import texts
 
+/// The packages that an install asked for and the shell does not have, separated by commas, or "".
+fn MissingPackages(output String) String {
+    var names = texts.NewList()
+    const lines = texts.Split(output, 10)
+    var index = 0
+    while index < lines.Len() {
+        const wanted = texts.Cut(lines.At(index), "Depends: ")
+        index += 1
+        if !wanted.Found || !texts.Cut(wanted.After, " but ").Found { continue }
+        const lacking = texts.Cut(wanted.After, " ")
+        if !names.Contains(lacking.Before) { names.Append(text.Copy(lacking.Before)) }
+    }
+    texts.Join(names, ", ")
+}
+
 /// The Linux shell of a user, where Debian packages are installed.
 struct Guest {
     /// The folder of the shell.

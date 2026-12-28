@@ -1,6 +1,7 @@
 package main
 
 import appfiles
+import sinty.i18n
 import sinty
 import std.concurrent
 import std.fs
@@ -51,6 +52,8 @@ fn runInGuest(command String) String {
     words.Append(text.Copy(command))
     const ended = sinty.RunCommand(words, sinty.CommandFlagsCapture()) else problem { return problem }
     if ended.Succeeded { return "" }
+    const missing = appfiles.MissingPackages(ended.Output + "\n" + ended.ErrorOutput)
+    if missing != "" { return i18n.Fill1(tr("It is made for another version of Debian or Ubuntu. Missing here: %s."), missing) }
     const said = lastLine(ended.ErrorOutput)
     if said != "" { return said }
     const written = lastLine(ended.Output)

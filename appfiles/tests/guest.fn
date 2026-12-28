@@ -60,3 +60,9 @@ test "only real package names are accepted" {
     expect(IsPackageName("libstdc++6") && IsPackageName("google-chrome-stable"))
     expect(!IsPackageName("../paint") && !IsPackageName("paint; rm") && !IsPackageName("-paint") && !IsPackageName("p"))
 }
+
+test "the packages that the shell lacks are read from the answer of the package manager" {
+    const said = "The following packages have unmet dependencies:\n paint : Depends: libglib2.0-0t64 (>= 2.16.0) but it is not installable\n         Depends: libgtk-3-0t64 (>= 3.3.16) but it is not installable\n         Depends: libgtk-3-0t64 (>= 3.4) but it is not installable\nE: Unable to correct problems, you have held broken packages.\n"
+    expect(MissingPackages(said) == "libglib2.0-0t64, libgtk-3-0t64")
+    expect(MissingPackages("Setting up paint (2.3) ...\n Depends: nothing\n") == "")
+}
