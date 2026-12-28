@@ -24,7 +24,7 @@ fn newInstallerWindow(host sinty.AppHost) installerWindow {
     area.SetVexpand(true)
     area.SetHexpand(true)
     sinty.ApplyViewEdge(area)
-    window.ContentArea().Append(area)
+    window.SetContent(area)
     installerWindow { window = window area = area }
 }
 
