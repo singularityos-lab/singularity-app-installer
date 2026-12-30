@@ -1,0 +1,200 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-app-installer\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, c-format
+msgid "%s Is Installed"
+msgstr "%s è installato"
+
+#, c-format
+msgid "%s Was Not Installed"
+msgstr "%s non è stato installato"
+
+#, c-format
+msgid "%s Was Not Removed"
+msgstr "%s non è stato rimosso"
+
+#, c-format
+msgid "%s Was Removed"
+msgstr "%s è stato rimosso"
+
+#, c-format
+msgid "%s, replaces %s"
+msgstr "%s, sostituisce %s"
+
+msgid "An .AppImage or a .deb"
+msgstr "Un file .AppImage o .deb"
+
+msgid "App Installer"
+msgstr "Installatore app"
+
+msgid "AppImage"
+msgstr "AppImage"
+
+msgid "AppImage and Debian Packages"
+msgstr "AppImage e pacchetti Debian"
+
+msgid "Cancel"
+msgstr "Annulla"
+
+msgid "Cannot Read This File"
+msgstr "Impossibile leggere questo file"
+
+msgid "Choose a File"
+msgstr "Scegli un file"
+
+msgid "Could not be removed"
+msgstr "Impossibile rimuovere"
+
+msgid "Debian package"
+msgstr "Pacchetto Debian"
+
+msgid "Downloading and setting up what the package needs. This can take a few minutes."
+msgstr "Scaricamento e preparazione di ciò che serve al pacchetto. Può richiedere qualche minuto."
+
+msgid "Find it in the launcher."
+msgstr "Lo trovi nel launcher."
+
+msgid "Go Back"
+msgstr "Torna indietro"
+
+msgid "Install"
+msgstr "Installa"
+
+msgid "Install Again"
+msgstr "Installa di nuovo"
+
+msgid "Install Older Version"
+msgstr "Installa la versione precedente"
+
+msgid "Installed From Files"
+msgstr "Installate da file"
+
+#, c-format
+msgid "Installing %s"
+msgstr "Installazione di %s"
+
+msgid "Installs AppImage files and Debian packages"
+msgstr "Installa file AppImage e pacchetti Debian"
+
+msgid "It can read and change your files."
+msgstr "Può leggere e modificare i tuoi file."
+
+msgid "It has no window. Use it from the Linux shell."
+msgstr "Non ha una finestra. Usalo dalla shell Linux."
+
+#, c-format
+msgid "It is made for another version of Debian or Ubuntu. Missing here: %s."
+msgstr "È fatto per un'altra versione di Debian o Ubuntu. Qui manca: %s."
+
+msgid "It reaches only the folders you share with Linux."
+msgstr "Raggiunge solo le cartelle che condividi con Linux."
+
+msgid "Its documents and settings are still in your home folder."
+msgstr "I suoi documenti e le sue impostazioni restano nella tua cartella Home."
+
+msgid "Kind"
+msgstr "Tipo"
+
+#, c-format
+msgid "Made for %s computers. It cannot run on this one."
+msgstr "Fatto per computer %s. Non può funzionare su questo."
+
+msgid "Move the File to Trash"
+msgstr "Sposta il file nel Cestino"
+
+msgid "Moved to Trash"
+msgstr "Spostato nel Cestino"
+
+msgid "Nobody has checked this file. Install it only if you trust where it came from."
+msgstr "Nessuno ha controllato questo file. Installalo solo se ti fidi della sua provenienza."
+
+msgid "Not Available Here"
+msgstr "Non disponibile qui"
+
+msgid "Not From the Store"
+msgstr "Non proviene dallo Store"
+
+msgid "Open"
+msgstr "Apri"
+
+msgid "Reading the file…"
+msgstr "Lettura del file…"
+
+msgid "Remove"
+msgstr "Rimuovi"
+
+#, c-format
+msgid "Removing %s"
+msgstr "Rimozione di %s"
+
+msgid "Runs With Your Account"
+msgstr "Viene eseguito con il tuo account"
+
+msgid "Runs in the Linux Shell"
+msgstr "Viene eseguito nella shell Linux"
+
+msgid "SHA-256"
+msgstr "SHA-256"
+
+msgid "Size"
+msgstr "Dimensione"
+
+msgid "The Linux shell could not be prepared."
+msgstr "Impossibile preparare la shell Linux."
+
+msgid "The Linux shell did not install the package."
+msgstr "La shell Linux non ha installato il pacchetto."
+
+msgid "The Linux shell did not remove the package."
+msgstr "La shell Linux non ha rimosso il pacchetto."
+
+msgid "The Linux shell is not installed on this computer."
+msgstr "La shell Linux non è installata su questo computer."
+
+msgid "The Linux shell stopped before it was done."
+msgstr "La shell Linux si è fermata prima di finire."
+
+msgid "The application could not be removed from your home folder."
+msgstr "Impossibile rimuovere l'applicazione dalla tua cartella Home."
+
+msgid "The application could not be written to your home folder."
+msgstr "Impossibile scrivere l'applicazione nella tua cartella Home."
+
+msgid "The file cannot be opened. It may have been moved or deleted."
+msgstr "Impossibile aprire il file. Potrebbe essere stato spostato o eliminato."
+
+msgid "The file changed after it was opened."
+msgstr "Il file è cambiato dopo l'apertura."
+
+msgid "The file changed or could not be copied."
+msgstr "Il file è cambiato o non è stato possibile copiarlo."
+
+msgid "The file is damaged or incomplete. Download it again."
+msgstr "Il file è danneggiato o incompleto. Scaricalo di nuovo."
+
+msgid "The file is neither an AppImage nor a Debian package."
+msgstr "Il file non è né un'AppImage né un pacchetto Debian."
+
+msgid "The file uses an older format or a compression that is not supported."
+msgstr "Il file usa un formato vecchio o una compressione non supportata."
+
+msgid "The package has a name that is not valid."
+msgstr "Il pacchetto ha un nome non valido."
+
+msgid "There is not enough free space on the disk."
+msgstr "Non c'è abbastanza spazio libero sul disco."
+
+msgid "Unknown"
+msgstr "Sconosciuto"
+
+msgid "Update"
+msgstr "Aggiorna"
+
+msgid "Version"
+msgstr "Versione"

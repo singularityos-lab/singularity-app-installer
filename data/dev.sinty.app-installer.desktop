@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=App Installer
+Name[es]=Instalador de aplicaciones
+Name[it]=Installatore app
 Comment=Install AppImage files and Debian packages
+Comment[es]=Instala archivos AppImage y paquetes Debian
+Comment[it]=Installa file AppImage e pacchetti Debian
 Exec=singularity-app-installer %U
 Icon=dev.sinty.app-installer
 Terminal=false
@@ -9,4 +13,6 @@ Categories=System;PackageManager;
 X-Sinty-FormFactors=desktop;tablet;phone
 MimeType=application/vnd.appimage;application/x-iso9660-appimage;application/vnd.debian.binary-package;application/x-deb;application/x-debian-package;
 Keywords=appimage;deb;package;install;software;
+Keywords[es]=appimage;deb;paquete;instalar;software;programas;
+Keywords[it]=appimage;deb;pacchetto;installa;software;programmi;
 StartupWMClass=dev.sinty.app-installer
